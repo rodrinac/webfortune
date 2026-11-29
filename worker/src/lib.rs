@@ -76,10 +76,13 @@ mod runtime {
     async fn resolve(assets: &Fetcher, action: Action) -> Reply {
         match action {
             Action::Reply(reply) => reply,
-            Action::Cow(name) => match asset(assets, &format!("cows/{name}.txt")).await {
-                // Assets keep the `$thoughts` slot. `/cows/{name}` is the
-                // cowsay figure the web UI draws, so the slot is `\`.
-                Some(art) => api::text(200, crate::cowsay::with_thoughts(&art, "\\")),
+            Action::Cow { name, think } => match asset(assets, &format!("cows/{name}.txt")).await {
+                // Assets keep the `$thoughts` slot. `/cows/{name}` draws `\`;
+                // `?think=true` draws `o`.
+                Some(art) => {
+                    let thoughts = if think { "o" } else { "\\" };
+                    api::text(200, crate::cowsay::with_thoughts(&art, thoughts))
+                }
                 None => api::text(503, "Failed to load cows.\n"),
             },
             Action::Fortune {
