@@ -1065,7 +1065,7 @@ mod tests {
               "locales": [
                 { "id": "en", "name": "English", "categories": ["art", "zippy"],
                   "databases": { "art": 2, "zippy": 3 } },
-                { "id": "pt", "name": "Português", "categories": [],
+                { "id": "pt", "name": "Português", "categories": ["brasil"],
                   "databases": { "brasil": 4 } }
               ],
               "cows": ["default", "tux"]
@@ -1096,7 +1096,56 @@ mod tests {
             reply_of(get("/categories", None)).body,
             "[\"art\",\"zippy\"]\n"
         );
-        assert_eq!(reply_of(get("/categories", Some("locale=pt"))).body, "[]\n");
+        assert_eq!(
+            reply_of(get("/categories", Some("locale=pt"))).body,
+            "[\"brasil\"]\n"
+        );
+    }
+
+    #[test]
+    fn single_file_locale_databases_are_listed_and_selectable() {
+        assert_eq!(
+            reply_of(get("/categories", Some("locale=pt"))).body,
+            "[\"brasil\"]\n"
+        );
+        // English categories stay the directory listing; the default locale
+        // is unchanged when `locale` is omitted.
+        assert_eq!(
+            reply_of(get("/categories", None)).body,
+            "[\"art\",\"zippy\"]\n"
+        );
+        assert_eq!(
+            get("/", Some("locale=pt&category=brasil")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            get("/", Some("locale=pt")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            get("/", Some("locale=pt&category=brasil&fortune=brasil-0")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            reply_of(get("/", Some("locale=pt&category=nope"))).body,
+            "Fortune category not found.\n"
+        );
+        assert_eq!(
+            reply_of(get("/", Some("locale=pt&category=art"))).body,
+            "Fortune category not found.\n"
+        );
     }
 
     #[test]
@@ -1335,10 +1384,6 @@ mod tests {
                 "category=nope&fortune=art-0",
                 "Fortune category not found.\n",
             ),
-            (
-                "locale=pt&category=brasil&fortune=brasil-0",
-                "Fortune category not found.\n",
-            ),
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!((reply.status, reply.body.as_str()), (404, body), "{query}");
@@ -1349,11 +1394,6 @@ mod tests {
     fn unknown_resources_are_not_found() {
         for (path, query, body) in [
             ("/", Some("category=nope"), "Fortune category not found.\n"),
-            (
-                "/",
-                Some("locale=pt&category=brasil"),
-                "Fortune category not found.\n",
-            ),
             ("/cows/moose", None, "Cow not found.\n"),
             ("/nope", None, "Not found.\n"),
         ] {
@@ -2387,7 +2427,7 @@ mod tests {
                   "long": { "art": [1, 3], "poem": [0, 1], "zippy": [0, 2] }
                 },
                 {
-                  "id": "pt", "name": "Português", "categories": [],
+                  "id": "pt", "name": "Português", "categories": ["brasil"],
                   "databases": { "brasil": 4 },
                   "short": { "brasil": [] },
                   "long": { "brasil": [3, 1, 0, 2] }
@@ -2462,6 +2502,18 @@ mod tests {
         );
         assert_eq!(
             length_at("locale=pt&length=long", 0.9),
+            picked("pt", "brasil", 2)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.0),
+            picked("pt", "brasil", 3)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.4),
+            picked("pt", "brasil", 1)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.9),
             picked("pt", "brasil", 2)
         );
     }
@@ -2682,8 +2734,12 @@ mod tests {
                 "Fortune category not found.\n",
             ),
             (
-                "locale=pt&category=brasil&length=long",
+                "locale=pt&category=nope&length=long",
                 "Fortune category not found.\n",
+            ),
+            (
+                "locale=pt&category=brasil&length=short",
+                "No fortune of that length.\n",
             ),
             ("length=short&format=cowsay&cow=moose", "Cow not found.\n"),
             ("length=short&format=cowthink&cow=moose", "Cow not found.\n"),

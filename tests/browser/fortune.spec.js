@@ -523,3 +523,47 @@ test("loading gate covers only startup and language changes localize SEO", async
   );
   await expect(page.locator("#cow")).toContainText("À vaca sábia vê além");
 });
+
+test("Portuguese lists the brasil category and can select it", async ({
+  page,
+}) => {
+  const requests = [];
+  await page.route("**/api/**", async (route) => {
+    const url = new URL(route.request().url());
+    const locale = url.searchParams.get("locale") || "en";
+    if (url.pathname.endsWith("locales"))
+      return route.fulfill({
+        json: [
+          { id: "en", name: "English" },
+          { id: "pt", name: "Português" },
+        ],
+      });
+    if (url.pathname.endsWith("categories"))
+      return route.fulfill({
+        json: locale === "pt" ? ["brasil"] : ["wisdom", "computers"],
+      });
+    if (url.pathname.endsWith("/cows"))
+      return route.fulfill({ json: ["default"] });
+    requests.push(url.search);
+    return route.fulfill({
+      contentType: "text/plain",
+      body:
+        url.searchParams.get("category") === "brasil"
+          ? "Uma vaca brasileira."
+          : "A default fortune.",
+    });
+  });
+
+  await page.goto("/?locale=pt&category=brasil");
+  await showFortuneOptions(page);
+  await expect(page.locator("#category")).toBeEnabled();
+  await expect(page.locator("#category option")).toHaveCount(2);
+  await expect(page.locator("#category")).toHaveValue("brasil");
+  await expect(page.locator("#fortune-text")).toHaveText("Uma vaca brasileira.");
+  expect(requests[0]).toBe("?locale=pt&category=brasil");
+
+  await page.selectOption("#category", "");
+  await expect(page.locator("#fortune-text")).toHaveText("A default fortune.");
+  expect(requests.at(-1)).toBe("?locale=pt");
+});
+

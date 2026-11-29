@@ -190,8 +190,9 @@ function localeDatabases(fortuneDir, locale) {
       category: true,
     }));
   }
-  // A single-file locale database has no categories, matching `fortune -f`.
-  return [{ name: locale.database, path, category: false }];
+  // A single-file locale database is listed under that file's name so
+  // `/categories` and `category=` can select it, like a one-file directory.
+  return [{ name: locale.database, path, category: true }];
 }
 
 export function generate({ fortuneDir, outDir, cowDir }) {
