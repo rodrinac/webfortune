@@ -188,7 +188,7 @@ test("generates locale databases, categories and cows", () => {
     {
       id: "pt",
       name: "Português",
-      categories: [],
+      categories: ["brasil"],
       databases: { brasil: 1 },
       short: { brasil: [0] },
       long: { brasil: [] },
