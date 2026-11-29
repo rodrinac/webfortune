@@ -8,6 +8,7 @@ import {
   isResourceName,
   readPageSettings,
   settingsQuery,
+  thinkParam,
 } from "../web/settings-url.js";
 
 const locales = ["en", "de", "es", "pt"];
@@ -443,6 +444,99 @@ const pageLists = {
   defaultLocale: "en",
 };
 
+test("reads think=true and ignores every other value", () => {
+  assert.equal(thinkParam("?think=true"), true);
+  assert.equal(thinkParam("?locale=pt&cow=tux&category=love&think=true"), true);
+  assert.equal(thinkParam("?length=short&think=true&daily=true"), true);
+  assert.equal(thinkParam(""), false);
+  assert.equal(thinkParam("?think=false"), false);
+  assert.equal(thinkParam("?think=TRUE"), false);
+  assert.equal(thinkParam("?think=1"), false);
+  assert.equal(thinkParam("?think=yes"), false);
+  assert.equal(thinkParam("?think="), false);
+  assert.equal(thinkParam("?think"), false);
+  assert.equal(thinkParam("?think=true "), false);
+  assert.equal(thinkParam("?think=true&think=true"), false);
+  assert.equal(thinkParam("?think=true&think=false"), false);
+  assert.equal(thinkParam("?think=%3Ctrue%3E"), false);
+  // A bad think value does not hide a sibling setting.
+  assert.equal(allowedParam("?think=nope&cow=tux", "cow", cows), "tux");
+  assert.equal(fortuneParam("?think=false&fortune=love-4"), "love-4");
+});
+
+test("serializes think after length and before daily or fortune", () => {
+  assert.equal(
+    settingsQuery({
+      locale: "pt",
+      cow: "tux",
+      category: "love",
+      length: "short",
+      think: true,
+      fortune: "love-4",
+      defaultLocale: "en",
+    }),
+    "?locale=pt&cow=tux&category=love&length=short&think=true&fortune=love-4",
+  );
+  assert.equal(
+    settingsQuery({
+      locale: "pt",
+      cow: "tux",
+      category: "love",
+      length: "short",
+      think: true,
+      fortune: "love-4",
+      daily: true,
+      defaultLocale: "en",
+    }),
+    "?locale=pt&cow=tux&category=love&length=short&think=true&daily=true",
+  );
+  assert.equal(
+    settingsQuery({
+      locale: "en",
+      cow: "default",
+      category: "",
+      think: true,
+      defaultLocale: "en",
+    }),
+    "?think=true",
+  );
+  assert.equal(
+    settingsQuery({
+      locale: "en",
+      cow: "default",
+      category: "",
+      think: true,
+      daily: true,
+      defaultLocale: "en",
+    }),
+    "?think=true&daily=true",
+  );
+  assert.equal(
+    settingsQuery({
+      locale: "en",
+      cow: "default",
+      category: "",
+      think: false,
+      fortune: "general-0",
+      defaultLocale: "en",
+    }),
+    "?fortune=general-0",
+  );
+  for (const think of [false, "true", "TRUE", 1, "<script>", null, undefined]) {
+    assert.equal(
+      settingsQuery({
+        locale: "en",
+        cow: "default",
+        category: "",
+        think,
+        defaultLocale: "en",
+      }),
+      "",
+      String(think),
+    );
+  }
+});
+
 test("reads a history URL with the same allow-list as the first load", () => {
   assert.deepEqual(
     readPageSettings(
@@ -454,6 +548,22 @@ test("reads a history URL with the same allow-list as the first load", () => {
       cow: "tux",
       category: "love",
       length: "short",
+      think: false,
+      daily: false,
+      fortune: "love-4",
+    },
+  );
+  assert.deepEqual(
+    readPageSettings(
+      "?locale=pt&cow=tux&category=love&length=short&think=true&fortune=love-4",
+      pageLists,
+    ),
+    {
+      locale: "pt",
+      cow: "tux",
+      category: "love",
+      length: "short",
+      think: true,
       daily: false,
       fortune: "love-4",
     },
@@ -463,6 +573,7 @@ test("reads a history URL with the same allow-list as the first load", () => {
     cow: "default",
     category: "",
     length: "",
+    think: false,
     daily: false,
     fortune: "",
   });
@@ -476,6 +587,7 @@ test("reads a history URL with the same allow-list as the first load", () => {
       cow: "default",
       category: "",
       length: "long",
+      think: false,
       daily: false,
       fortune: "geral-0",
     },
@@ -485,7 +597,7 @@ test("reads a history URL with the same allow-list as the first load", () => {
 test("daily history drops the fortune id and rejects bad settings", () => {
   assert.deepEqual(
     readPageSettings(
-      "?locale=pt&cow=tux&category=love&length=short&daily=true&fortune=love-4",
+      "?locale=pt&cow=tux&category=love&length=short&think=true&daily=true&fortune=love-4",
       pageLists,
     ),
     {
@@ -493,13 +605,14 @@ test("daily history drops the fortune id and rejects bad settings", () => {
       cow: "tux",
       category: "love",
       length: "short",
+      think: true,
       daily: true,
       fortune: "",
     },
   );
   assert.deepEqual(
     readPageSettings(
-      "?locale=%3Csvg%2Fonload%3Dalert(1)%3E&cow=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E&category=..%2F..%2Fetc&length=medium&daily=TRUE&fortune=love-01",
+      "?locale=%3Csvg%2Fonload%3Dalert(1)%3E&cow=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E&category=..%2F..%2Fetc&length=medium&think=%3Cscript%3E&daily=TRUE&fortune=love-01",
       pageLists,
     ),
     {
@@ -507,13 +620,14 @@ test("daily history drops the fortune id and rejects bad settings", () => {
       cow: "default",
       category: "",
       length: "",
+      think: false,
       daily: false,
       fortune: "",
     },
   );
   assert.deepEqual(
     readPageSettings(
-      "?locale=pt&locale=en&cow=moose&category=nope&length=short&length=long&fortune=love-4&fortune=love-5",
+      "?locale=pt&locale=en&cow=moose&category=nope&length=short&length=long&think=true&think=true&fortune=love-4&fortune=love-5",
       pageLists,
     ),
     {
@@ -521,15 +635,17 @@ test("daily history drops the fortune id and rejects bad settings", () => {
       cow: "default",
       category: "",
       length: "",
+      think: false,
       daily: false,
       fortune: "",
     },
   );
   const malicious = readPageSettings(
-    "?cow=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E&fortune=%3Cscript%3E-1",
+    "?cow=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E&think=%3Cimg%20src%3Dx%3E&fortune=%3Cscript%3E-1",
     pageLists,
   );
   assert.equal(malicious.cow, "default");
+  assert.equal(malicious.think, false);
   assert.equal(malicious.fortune, "");
   assert.equal(JSON.stringify(malicious).includes("<"), false);
   assert.equal(JSON.stringify(malicious).includes("onerror"), false);

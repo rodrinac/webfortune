@@ -5,6 +5,12 @@ export const DEFAULT_COW = String.raw`        \   ^__^
                 ||----w |
                 ||     ||`;
 
+export const DEFAULT_THINK_COW = String.raw`        o   ^__^
+         o  (oo)\_______
+            (__)\       )\/\
+                ||----w |
+                ||     ||`;
+
 export function wrapFortune(text, width = 44) {
   if (!Number.isInteger(width) || width < 1)
     throw new Error("Width must be a positive integer");
@@ -34,12 +40,13 @@ export function wrapFortune(text, width = 44) {
   });
 }
 
-export function cowsay(text, width = 44, artwork = DEFAULT_COW) {
+function renderBalloon(text, width, artwork, thought) {
   const lines = wrapFortune(text, width);
   const size = Math.max(...lines.map((line) => Array.from(line).length));
   const bubble = lines.map((line, index) => {
-    const borders =
-      lines.length === 1
+    const borders = thought
+      ? ["(", ")"]
+      : lines.length === 1
         ? ["<", ">"]
         : index === 0
           ? ["/", "\\"]
@@ -54,4 +61,12 @@ export function cowsay(text, width = 44, artwork = DEFAULT_COW) {
     ` ${"-".repeat(size + 2)}`,
     artwork,
   ].join("\n");
+}
+
+export function cowsay(text, width = 44, artwork = DEFAULT_COW) {
+  return renderBalloon(text, width, artwork, false);
+}
+
+export function cowthink(text, width = 44, artwork = DEFAULT_THINK_COW) {
+  return renderBalloon(text, width, artwork, true);
 }

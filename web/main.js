@@ -9,7 +9,12 @@ import {
   Share,
   createIcons,
 } from "lucide";
-import { cowsay, DEFAULT_COW } from "./cowsay.js";
+import {
+  cowsay,
+  cowthink,
+  DEFAULT_COW,
+  DEFAULT_THINK_COW,
+} from "./cowsay.js";
 import {
   applyAnalyticsChoice,
   installGoogleAnalytics,
@@ -43,6 +48,7 @@ const locale = $("locale");
 const category = $("category");
 const length = $("length");
 const daily = $("daily");
+const think = $("think");
 const cowStyle = $("cow-style");
 const refresh = $("refresh");
 const copy = $("copy");
@@ -52,6 +58,7 @@ if (typeof navigator.share === "function") share.hidden = false;
 let fortune = "";
 let fortuneId = "";
 let dailyOn = false;
+let thinkOn = false;
 let displayed = "Give me a moment. I'm chewing on a thought.";
 let cowArtwork = DEFAULT_COW;
 let busy = false;
@@ -94,6 +101,7 @@ const translations = {
     cow: "Cow",
     everything: "Everything",
     daily: "Fortune of the day",
+    think: "Thought bubble",
     moreOptions: "More Options",
     copy: "Copy",
     copied: "Copied!",
@@ -155,6 +163,7 @@ const translations = {
     cow: "Kuh",
     everything: "Alles",
     daily: "Spruch des Tages",
+    think: "Gedankenblase",
     moreOptions: "Mehr Optionen",
     copy: "Kopieren",
     copied: "Kopiert!",
@@ -215,6 +224,7 @@ const translations = {
     cow: "Vaca",
     everything: "Todo",
     daily: "Fortuna del día",
+    think: "Bocadillo de pensamiento",
     moreOptions: "Más opciones",
     copy: "Copiar",
     copied: "¡Copiado!",
@@ -275,6 +285,7 @@ const translations = {
     cow: "Vaca",
     everything: "Tudo",
     daily: "Fortuna do dia",
+    think: "Balão de pensamento",
     moreOptions: "Mais opções",
     copy: "Copiar",
     copied: "Copiado!",
@@ -335,6 +346,7 @@ function currentSettings() {
     cow: cowStyle.value,
     category: category.value,
     length: length.value,
+    think: thinkOn,
     fortune: dailyOn ? "" : fortuneId,
     daily: dailyOn,
     defaultLocale,
@@ -370,6 +382,7 @@ function setControlsDisabled(disabled) {
   locale.disabled = disabled;
   length.disabled = disabled;
   daily.disabled = disabled;
+  think.disabled = disabled;
   category.disabled = disabled || category.options.length < 2;
   cowStyle.disabled = disabled || cowStyle.options.length < 2;
   copy.disabled = disabled || !fortune;
@@ -463,6 +476,7 @@ function applyLocale() {
   setText("hint-first", text.hintFirst);
   setText("hint-second", text.hintSecond);
   updateDailyText();
+  updateThinkText();
   setText("footer-label", text.footer);
   setText("support-link", text.support);
   setText("analytics-preferences", text.analyticsPreferences);
@@ -472,6 +486,12 @@ function applyLocale() {
   $("analytics-accept").setAttribute("aria-label", text.analyticsAllow);
   $("analytics-reject").setAttribute("aria-label", text.analyticsDecline);
   setText("encoding", text.encoding);
+}
+
+function renderBalloon(text, width) {
+  return thinkOn
+    ? cowthink(text, width, cowArtwork)
+    : cowsay(text, width, cowArtwork);
 }
 
 function renderCow() {
@@ -490,7 +510,7 @@ function renderCow() {
     20,
     Math.min(52, Math.floor(stage.clientWidth / charWidth) - 5),
   );
-  cow.textContent = cowsay(displayed, width, cowArtwork);
+  cow.textContent = renderBalloon(displayed, width);
 }
 new ResizeObserver(renderCow).observe(stage);
 renderCow();
@@ -521,6 +541,11 @@ function updateDailyText() {
   refresh.dataset.daily = dailyOn ? "true" : "false";
   refresh.setAttribute("aria-label", refreshText);
   refresh.title = refreshText;
+}
+
+function updateThinkText() {
+  setText("think-label", strings().think);
+  think.setAttribute("aria-checked", thinkOn ? "true" : "false");
 }
 
 function fortuneRequestPath(id) {
@@ -637,7 +662,8 @@ async function loadFortune({
 function commandText() {
   const lengthFlag =
     length.value === "short" ? " -s" : length.value === "long" ? " -l" : "";
-  return `fortune${lengthFlag}${category.value ? ` ${category.value}` : ""} | cowsay${cowStyle.value !== "default" ? ` -f ${cowStyle.value}` : ""}`;
+  const command = thinkOn ? "cowthink" : "cowsay";
+  return `fortune${lengthFlag}${category.value ? ` ${category.value}` : ""} | ${command}${cowStyle.value !== "default" ? ` -f ${cowStyle.value}` : ""}`;
 }
 
 async function loadCows() {
@@ -664,9 +690,12 @@ async function loadCows() {
 async function loadCowArtwork(ticket = navigation) {
   const load = ++cowLoad;
   const selected = cowStyle.value;
+  const thinkAtRequest = thinkOn;
   cowStyle.disabled = true;
+  think.disabled = true;
   try {
-    const artwork = (await (await request(`/cows/${encodeURIComponent(selected)}`)).text()).trimEnd();
+    const path = `/cows/${encodeURIComponent(selected)}${thinkAtRequest ? "?think=true" : ""}`;
+    const artwork = (await (await request(path)).text()).trimEnd();
     if (load !== cowLoad || ticket !== navigation) return false;
     if (!artwork || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(artwork))
       throw new Error("Invalid cow");
@@ -675,11 +704,12 @@ async function loadCowArtwork(ticket = navigation) {
   } catch {
     if (load !== cowLoad || ticket !== navigation) return false;
     cowStyle.value = "default";
-    cowArtwork = DEFAULT_COW;
+    cowArtwork = thinkAtRequest ? DEFAULT_THINK_COW : DEFAULT_COW;
     return false;
   } finally {
     if (load === cowLoad && ticket === navigation) {
       cowStyle.disabled = busy || cowStyle.options.length < 2;
+      think.disabled = busy;
       $("command").textContent = commandText();
       renderCow();
       syncSettingsUrl();
@@ -761,6 +791,15 @@ daily.addEventListener("click", () => {
   updateDailyText();
   syncSettingsUrl();
   loadFortune({ random: true, reason: "daily" });
+});
+think.addEventListener("click", () => {
+  if (busy) return;
+  thinkOn = !thinkOn;
+  updateThinkText();
+  $("command").textContent = commandText();
+  renderCow();
+  syncSettingsUrl();
+  void loadCowArtwork(navigation);
 });
 category.addEventListener("change", () => {
   if (busy) return;
@@ -864,7 +903,7 @@ screenshot.addEventListener("click", async () => {
   await document.fonts.ready;
   // A slightly narrower bubble leaves room to render the entire cow at a
   // comfortably readable size in the fixed square terminal print.
-  const lines = cowsay(fortune || displayed, 42, cowArtwork).split("\n");
+  const lines = renderBalloon(fortune || displayed, 42).split("\n");
   // Export at twice the display density so shared images stay crisp.
   const scale = Math.min(window.devicePixelRatio || 1, 2) * 2;
   const canvas = document.createElement("canvas");
@@ -1148,11 +1187,14 @@ async function applyPageSettings(search, ticket = navigation) {
     settings.length === "short" || settings.length === "long"
       ? settings.length
       : "";
+  const thinkChanged = thinkOn !== settings.think;
+  thinkOn = settings.think;
+  updateThinkText();
   dailyOn = settings.daily;
   updateDailyText();
   fortuneId = settings.fortune;
   $("command").textContent = commandText();
-  if (cowChanged) {
+  if (cowChanged || thinkChanged) {
     await loadCowArtwork(ticket);
     if (ticket !== navigation) return;
   }

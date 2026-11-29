@@ -42,7 +42,10 @@ pub struct Reply {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Reply(Reply),
-    Cow(String),
+    Cow {
+        name: String,
+        think: bool,
+    },
     Fortune {
         locale: String,
         database: String,
@@ -775,14 +778,50 @@ pub fn handle_at(
         },
         _ => match path.strip_prefix("/cows/") {
             Some(name) if !valid_resource_name(name) => text(400, "Invalid cow.\n"),
-            Some(name) if manifest.cows.iter().any(|cow| cow == name) => {
-                return Action::Cow(name.to_string())
-            }
-            Some(_) => text(404, "Cow not found.\n"),
+            Some(name) => match parse_cow_think(query) {
+                Err(error) => text(400, error),
+                Ok(think) if manifest.cows.iter().any(|cow| cow == name) => {
+                    return Action::Cow {
+                        name: name.to_string(),
+                        think,
+                    };
+                }
+                Ok(_) => text(404, "Cow not found.\n"),
+            },
             None => text(404, "Not found.\n"),
         },
     };
     Action::Reply(reply)
+}
+
+fn parse_cow_think(query: Option<&str>) -> Result<bool, &'static str> {
+    let Some(query) = query else {
+        return Ok(false);
+    };
+    let mut think = None;
+    for parameter in query.split('&') {
+        if parameter == "think" {
+            return Err(if think.is_some() {
+                "Only one think parameter is supported.\n"
+            } else {
+                "Invalid think.\n"
+            });
+        }
+        let Some((name, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        if name != "think" {
+            continue;
+        }
+        if think.replace(value).is_some() {
+            return Err("Only one think parameter is supported.\n");
+        }
+    }
+    match think {
+        None => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err("Invalid think.\n"),
+    }
 }
 
 struct OgQuery<'a> {
@@ -807,7 +846,7 @@ fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> 
                 database, index, ..
             } => Some(OgFortune { database, index }),
             Action::Reply(reply) => return Err(reply),
-            Action::Cow(_)
+            Action::Cow { .. }
             | Action::OgImage(_)
             | Action::FortuneJson { .. }
             | Action::FortuneCowsay { .. }
@@ -1323,7 +1362,13 @@ mod tests {
         }
         assert_eq!(reply_of(get("/cows/..", None)).status, 404);
         assert_eq!(reply_of(get("/cows/a%20b", None)).body, "Invalid cow.\n");
-        assert_eq!(get("/cows/tux", None), Action::Cow("tux".to_string()));
+        assert_eq!(
+            get("/cows/tux", None),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
+        );
     }
 
     #[test]
@@ -1368,6 +1413,8 @@ mod tests {
             ("/og.png", None),
             ("/og.png", Some("cow=tux&fortune=art-1")),
             ("/cows/tux", None),
+            ("/cows/tux", Some("think=true")),
+            ("/cows/tux", Some("think=false")),
             ("/missing", None),
         ] {
             assert_eq!(
@@ -3130,7 +3177,132 @@ mod tests {
         );
         assert_eq!(
             get("/cows/tux", Some("daily=true")),
-            Action::Cow("tux".to_string())
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
         );
+    }
+
+    #[test]
+    fn cow_endpoint_supports_think_trail_and_rejects_bad_think() {
+        assert_eq!(
+            get("/cows/tux", None),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("think=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("think=true&daily=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("foo=bar&think=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+
+        let slot = crate::cowsay::THOUGHTS_SLOT;
+        let bunny = format!("  {slot}\n   {slot}   \\\n        \\ /\\");
+        let render = |action| match action {
+            Action::Cow { think, .. } => {
+                crate::cowsay::with_thoughts(&bunny, if think { "o" } else { "\\" })
+            }
+            other => panic!("expected a cow, got {other:?}"),
+        };
+        assert_eq!(
+            render(get("/cows/tux", None)),
+            "  \\\n   \\   \\\n        \\ /\\"
+        );
+        assert_eq!(
+            render(get("/cows/tux", Some("think=true"))),
+            "  o\n   o   \\\n        \\ /\\"
+        );
+        assert_eq!(
+            render(get("/cows/tux", Some("daily=true&think=true"))),
+            "  o\n   o   \\\n        \\ /\\"
+        );
+
+        for query in [
+            "think",
+            "think=",
+            "think=false",
+            "think=TRUE",
+            "think=True",
+            "think=1",
+            "think=yes",
+            "think=true ",
+            "think=true\n",
+        ] {
+            let reply = reply_of(get("/cows/tux", Some(query)));
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (400, "Invalid think.\n"),
+                "{query}"
+            );
+            assert!(reply.headers.iter().any(|(name, value)| {
+                *name == "content-type" && value.starts_with("text/plain")
+            }));
+        }
+
+        for query in [
+            "think=true&think=true",
+            "think=true&think=false",
+            "think=false&think=true",
+            "think=true&daily=true&think=true",
+            "think=true&think",
+        ] {
+            let reply = reply_of(get("/cows/tux", Some(query)));
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (400, "Only one think parameter is supported.\n"),
+                "{query}"
+            );
+            assert!(reply.headers.iter().any(|(name, value)| {
+                *name == "content-type" && value.starts_with("text/plain")
+            }));
+        }
+
+        let missing = reply_of(get("/cows/moose", Some("think=true")));
+        assert_eq!(
+            (missing.status, missing.body.as_str()),
+            (404, "Cow not found.\n")
+        );
+        let invalid = reply_of(get("/cows/a%20b", Some("think=true")));
+        assert_eq!(
+            (invalid.status, invalid.body.as_str()),
+            (400, "Invalid cow.\n")
+        );
+
+        for (path, query) in [
+            ("/cows/tux", None),
+            ("/cows/tux", Some("think=true")),
+            ("/cows/tux", Some("think=true&daily=true")),
+            ("/cows/tux", Some("think=false")),
+            ("/cows/tux", Some("think=true&think=true")),
+            ("/cows/moose", Some("think=true")),
+            ("/cows/a%20b", Some("think=true")),
+        ] {
+            assert_eq!(
+                handle("HEAD", path, query, &manifest(), 0.4),
+                handle("GET", path, query, &manifest(), 0.4),
+                "{path} {query:?}"
+            );
+        }
+
+        assert_eq!(reply_of(get("/", Some("think=true"))).status, 400);
     }
 }

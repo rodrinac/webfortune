@@ -1,9 +1,9 @@
 // Shareable page settings. Locale, cow, category, and length are accepted only
 // when they match the API's resource-name rule and an allow-list the caller
-// already loaded. Length is only `short` or `long`. Daily is only the exact
-// value `true`. A fortune id uses that same rule and a `<database>-<index>`
-// shape. Nothing returned here is safe to treat as HTML; callers must keep
-// using text APIs.
+// already loaded. Length is only `short` or `long`. Think and daily are only
+// the exact value `true`. A fortune id uses that same rule and a
+// `<database>-<index>` shape. Nothing returned here is safe to treat as HTML;
+// callers must keep using text APIs.
 
 const RESOURCE_NAME = /^[a-zA-Z0-9_.-]+$/;
 
@@ -49,6 +49,13 @@ export function fortuneParam(search) {
   return isFortuneId(values[0]) ? values[0] : undefined;
 }
 
+// Only a single `think=true` turns on thought-bubble mode. Anything else is
+// ignored so a bad link still opens with the default speech bubble.
+export function thinkParam(search) {
+  const values = searchParams(search).getAll("think");
+  return values.length === 1 && values[0] === "true";
+}
+
 // The API accepts only `daily=true`. Anything else, including a repeat, is
 // ignored so a bad link still opens as a normal fortune.
 export function dailyParam(search) {
@@ -67,20 +74,22 @@ export function readPageSettings(
   const cow = allowedParam(search, "cow", cows) || defaultCow;
   const category = allowedParam(search, "category", categories) || "";
   const length = allowedParam(search, "length", ["short", "long"]) || "";
+  const think = thinkParam(search);
   const daily = dailyParam(search);
   const fortune = daily ? "" : fortuneParam(search) || "";
-  return { locale, cow, category, length, daily, fortune };
+  return { locale, cow, category, length, think, daily, fortune };
 }
 
 // Query string for the settings that differ from the defaults. Param order
-// matches the share link: locale, cow, category, length, daily, then the exact
-// fortune. `Any` is the empty length and stays off the URL. Daily replaces the
-// fortune id, because the API rejects the two together.
+// matches the share link: locale, cow, category, length, think, daily, then the
+// exact fortune. `Any` is the empty length and stays off the URL. Daily
+// replaces the fortune id, because the API rejects the two together.
 export function settingsQuery({
   locale,
   cow,
   category,
   length,
+  think = false,
   fortune,
   daily = false,
   defaultLocale,
@@ -92,6 +101,7 @@ export function settingsQuery({
   if (isResourceName(cow) && cow !== defaultCow) params.set("cow", cow);
   if (isResourceName(category)) params.set("category", category);
   if (length === "short" || length === "long") params.set("length", length);
+  if (think === true) params.set("think", "true");
   if (daily === true) params.set("daily", "true");
   else if (isFortuneId(fortune)) params.set("fortune", fortune);
   const query = params.toString();
