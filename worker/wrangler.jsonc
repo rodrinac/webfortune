@@ -34,8 +34,13 @@
   "r2_buckets": [
     { "binding": "SCENES", "bucket_name": "webfortune-scenes" }
   ],
+  // Studio beat-sheet prefilling via Workers AI. Override with a BEATS_MODEL var.
+  "ai": {
+    "binding": "AI"
+  },
   // Replaces the API Gateway throttle, but per client IP instead of global.
   // OG_RATE_LIMITER only counts /og.png cache misses (PNG rasterization).
+  // BEATS_RATE_LIMITER only counts /studio/beats cache misses (AI calls).
   "ratelimits": [
     {
       "name": "RATE_LIMITER",
@@ -46,6 +51,11 @@
       "name": "OG_RATE_LIMITER",
       "namespace_id": "1002",
       "simple": { "limit": 5, "period": 10 }
+    },
+    {
+      "name": "BEATS_RATE_LIMITER",
+      "namespace_id": "1003",
+      "simple": { "limit": 10, "period": 60 }
     }
   ],
   "vars": {

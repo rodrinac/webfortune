@@ -69,13 +69,20 @@ export default function StudioApp() {
 
   const [fortune, setFortune] = useState("");
   const [fortuneId, setFortuneId] = useState("");
+  const [fortuneLocale, setFortuneLocale] = useState("en");
   const [cowArt, setCowArt] = useState(DEFAULT_COW);
 
   const [beats, setBeats] = useState(["", "", "", ""]);
   const [altText, setAltText] = useState("");
   const [shakeBeat, setShakeBeat] = useState("");
+  const [generatingBeats, setGeneratingBeats] = useState(false);
+  const [beatsStatus, setBeatsStatus] = useState({ text: "", error: false });
   const [creatingDraft, setCreatingDraft] = useState(false);
   const [createStatus, setCreateStatus] = useState({ text: "", error: false });
+
+  const beatsDirtyRef = useRef(false);
+  const lastPrefillFortuneRef = useRef("");
+  const prefillAbortRef = useRef<AbortController | null>(null);
 
   const [drafts, setDrafts] = useState<DraftMeta[]>([]);
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
@@ -127,6 +134,7 @@ export default function StudioApp() {
       }
       setFortune((await resp.text()).trimEnd());
       setFortuneId(resp.headers.get("x-fortune-id") || "");
+      setFortuneLocale(loc);
     } catch {
       setFortune("Could not reach fortune API.");
       setFortuneId("");
@@ -251,6 +259,116 @@ export default function StudioApp() {
   const layout = pickCaptionLayout(fortune);
   const renderedCow = (thinkOn ? cowthink : cowsay)(fortune || "Loading fortune...", 44, cowArt);
   const card = (CHARACTER_CARDS as Record<string, string>)[cow];
+
+  const requestBeatPrefill = useCallback(
+    async ({
+      loc,
+      id,
+      selectedCow,
+      think,
+      regenerate,
+    }: {
+      loc: string;
+      id: string;
+      selectedCow: string;
+      think: boolean;
+      regenerate: boolean;
+    }) => {
+      prefillAbortRef.current?.abort();
+      const controller = new AbortController();
+      prefillAbortRef.current = controller;
+
+      setGeneratingBeats(true);
+      setBeatsStatus({ text: "Drafting beat sheet with Workers AI…", error: false });
+      try {
+        const resp = await studioFetch("/studio/beats", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            locale: loc,
+            fortuneId: id,
+            cow: selectedCow || "default",
+            think,
+            regenerate,
+          }),
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        const data = await resp.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!resp.ok) {
+          if (regenerate) {
+            setBeatsStatus({
+              text: data.error || `Unable to prefill beats (${resp.status}).`,
+              error: true,
+            });
+          } else {
+            setBeatsStatus({ text: "", error: false });
+          }
+          return;
+        }
+        const nextBeats = Array.isArray(data.beats)
+          ? data.beats.slice(0, 4).map((b: unknown) => String(b ?? ""))
+          : [];
+        const nextAlt = typeof data.alt === "string" ? data.alt : "";
+        const nextShake =
+          typeof data.shakeBeat === "number" && data.shakeBeat >= 1 && data.shakeBeat <= 4
+            ? String(data.shakeBeat)
+            : "";
+        if (nextBeats.length === 4 && (regenerate || !beatsDirtyRef.current)) {
+          setBeats(nextBeats);
+          setAltText(nextAlt);
+          setShakeBeat(nextShake);
+          beatsDirtyRef.current = false;
+          setBeatsStatus({
+            text: "Beat sheet prefilled by Workers AI. Edit freely before creating the draft.",
+            error: false,
+          });
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError" || controller.signal.aborted) {
+          return;
+        }
+        if (regenerate) {
+          setBeatsStatus({ text: "Could not reach Workers AI to prefill beats.", error: true });
+        } else {
+          setBeatsStatus({ text: "", error: false });
+        }
+      } finally {
+        if (prefillAbortRef.current === controller) {
+          setGeneratingBeats(false);
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const fortuneKey = fortuneId ? `${fortuneLocale}:${fortuneId}` : "";
+    if (fortuneKey !== lastPrefillFortuneRef.current) {
+      lastPrefillFortuneRef.current = fortuneKey;
+      beatsDirtyRef.current = false;
+    }
+    if (!fortuneId || !layout.eligible) {
+      prefillAbortRef.current?.abort();
+      setGeneratingBeats(false);
+      setBeatsStatus({ text: "", error: false });
+      return;
+    }
+    if (beatsDirtyRef.current) {
+      return;
+    }
+    void requestBeatPrefill({
+      loc: fortuneLocale,
+      id: fortuneId,
+      selectedCow: cow,
+      think: thinkOn,
+      regenerate: false,
+    });
+    return () => {
+      prefillAbortRef.current?.abort();
+    };
+  }, [fortuneLocale, fortuneId, cow, thinkOn, layout.eligible, requestBeatPrefill]);
 
   const handleCreateDraft = async (event: FormEvent) => {
     event.preventDefault();
@@ -566,7 +684,37 @@ export default function StudioApp() {
           <form id="draft-form" className="flex flex-col gap-3" onSubmit={handleCreateDraft}>
             <h2>
               <span>2. Beat sheet &amp; draft trigger</span>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="prefill-beats-btn"
+                disabled={!fortuneId || !layout.eligible || generatingBeats}
+                onClick={() => {
+                  beatsDirtyRef.current = false;
+                  void requestBeatPrefill({
+                    loc: fortuneLocale,
+                    id: fortuneId,
+                    selectedCow: cow,
+                    think: thinkOn,
+                    regenerate: true,
+                  });
+                }}
+              >
+                <Sparkles aria-hidden="true" />
+                <span>{generatingBeats ? "Drafting…" : "Prefill with AI"}</span>
+              </button>
             </h2>
+            {beatsStatus.text && (
+              <div
+                id="beats-status"
+                className={`studio-status${beatsStatus.error ? " is-error" : ""}`}
+                role="status"
+                aria-live="polite"
+              >
+                {beatsStatus.text}
+              </div>
+            )}
             <div className="prompt-ref" id="prompt-ref">
               <strong>
                 {card ? `Character card (${cow}): ` : `Hold cow (${cow}): `}
@@ -594,6 +742,7 @@ export default function StudioApp() {
                     maxLength={400}
                     value={beats[idx]}
                     onChange={(e) => {
+                      beatsDirtyRef.current = true;
                       const next = beats.slice();
                       next[idx] = e.target.value;
                       setBeats(next);
@@ -616,7 +765,10 @@ export default function StudioApp() {
                   required
                   maxLength={240}
                   value={altText}
-                  onChange={(e) => setAltText(e.target.value)}
+                  onChange={(e) => {
+                    beatsDirtyRef.current = true;
+                    setAltText(e.target.value);
+                  }}
                   placeholder="Short description of the illustrated scene (without repeating the fortune)"
                 />
               </div>
@@ -629,7 +781,10 @@ export default function StudioApp() {
                     data-slot="select"
                     id="shake-beat"
                     value={shakeBeat}
-                    onChange={(e) => setShakeBeat(e.target.value)}
+                    onChange={(e) => {
+                      beatsDirtyRef.current = true;
+                      setShakeBeat(e.target.value);
+                    }}
                   >
                     <option value="">None</option>
                     <option value="1">Beat 1</option>

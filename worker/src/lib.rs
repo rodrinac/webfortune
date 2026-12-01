@@ -1,5 +1,6 @@
 pub mod access;
 pub mod api;
+pub mod beats;
 mod card;
 mod cowsay;
 mod preview;
@@ -12,6 +13,7 @@ mod runtime {
     use std::collections::HashMap;
     use std::rc::Rc;
 
+    use serde_json::Value;
     use worker::{
         event, js_sys, web_sys, Bucket, Cache, Context, Env, Error, Fetch, Fetcher, HttpMetadata,
         Request, Response, ResponseBody, Result,
@@ -19,15 +21,19 @@ mod runtime {
 
     use crate::access::{self, wasm_verify};
     use crate::api::{self, Action, Manifest, OgImage, Reply};
+    use crate::beats::{self, BeatSheetResult, GenerateBeatsRequest, DEFAULT_BEATS_MODEL};
     use crate::scenes::{
         self, CreateDraftRequest, DraftMeta, PublishDraftRequest, SceneIndex, SceneRoute,
     };
     use crate::{card, preview, security};
 
+    const BEATS_CACHE_MAX_ENTRIES: usize = 64;
+
     // Assets are immutable per deployment, so each isolate parses them once.
     thread_local! {
         static MANIFEST: RefCell<Option<Rc<Manifest>>> = const { RefCell::new(None) };
         static DATABASES: RefCell<HashMap<String, Rc<Vec<String>>>> = RefCell::new(HashMap::new());
+        static BEATS_CACHE: RefCell<HashMap<String, BeatSheetResult>> = RefCell::new(HashMap::new());
     }
 
     async fn asset(assets: &Fetcher, path: &str) -> Option<String> {
@@ -301,6 +307,7 @@ mod runtime {
                 date,
                 frame,
             } => public_frame_response(&locale, &date, frame, &today, request, env, method).await,
+            SceneRoute::StudioBeatsGenerate => studio_beats_generate(request, env, method).await,
             SceneRoute::StudioDraftsList => studio_drafts_list(request, env, method).await,
             SceneRoute::StudioDraftCreate => {
                 studio_draft_create(request, env, method, &today).await
@@ -540,6 +547,152 @@ mod runtime {
         env.bucket("SCENES").map_err(|_| {
             scenes::studio_error(503, "Scenes storage (R2 binding SCENES) is not configured.")
         })
+    }
+
+    async fn studio_beats_generate(
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        const ALLOW: &str = "POST, OPTIONS";
+        let body = request.text().await.unwrap_or_default();
+        let req_payload: GenerateBeatsRequest = match serde_json::from_str(&body) {
+            Ok(p) => p,
+            Err(_) => {
+                return studio_text_response(
+                    scenes::studio_error(400, "Invalid JSON beat-sheet request body."),
+                    request,
+                    env,
+                    method,
+                    ALLOW,
+                );
+            }
+        };
+        let assets = env.assets("ASSETS")?;
+        let Some(corpus_manifest) = manifest(&assets).await else {
+            return studio_text_response(
+                scenes::studio_error(503, "Fortune corpus unavailable."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        };
+        let target = match beats::validate_generate_beats_request(&req_payload, &corpus_manifest) {
+            Ok(t) => t,
+            Err(msg) => {
+                return studio_text_response(
+                    scenes::studio_error(400, msg),
+                    request,
+                    env,
+                    method,
+                    ALLOW,
+                );
+            }
+        };
+        let Some(fortune_body) = database(&assets, &target.locale, &target.database)
+            .await
+            .and_then(|list| list.get(target.index).cloned())
+        else {
+            return studio_text_response(
+                scenes::studio_error(503, "Failed to load fortune text."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        };
+        if let Err(msg) = scenes::validate_fortune_eligibility(&fortune_body) {
+            return studio_text_response(
+                scenes::studio_error(422, msg),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        }
+
+        let cache_key = target.cache_key();
+        if !target.regenerate {
+            if let Some(cached) = BEATS_CACHE.with_borrow(|cache| cache.get(&cache_key).cloned()) {
+                return studio_text_response(
+                    scenes::json_reply(200, &cached, "no-store"),
+                    request,
+                    env,
+                    method,
+                    ALLOW,
+                );
+            }
+        }
+
+        let Ok(ai) = env.ai("AI") else {
+            return studio_text_response(
+                scenes::studio_error(503, "Beat sheet generation is unavailable."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        };
+
+        if !within_rate_limit(env, request, "BEATS_RATE_LIMITER").await {
+            return studio_text_response(
+                scenes::studio_error(429, "Too many beat generation requests."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        }
+
+        let model = env
+            .var("BEATS_MODEL")
+            .ok()
+            .map(|v| v.to_string().trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_BEATS_MODEL.to_string());
+
+        let ai_request = beats::build_ai_request(&target, &fortune_body);
+        let envelope: Value = match ai.run(&model, &ai_request).await {
+            Ok(val) => val,
+            Err(_) => {
+                return studio_text_response(
+                    scenes::studio_error(502, "Unable to generate a beat sheet right now."),
+                    request,
+                    env,
+                    method,
+                    ALLOW,
+                );
+            }
+        };
+
+        let generated = match beats::parse_workers_ai_envelope(&envelope) {
+            Ok(res) => res,
+            Err(_) => {
+                return studio_text_response(
+                    scenes::studio_error(502, "Unable to generate a beat sheet right now."),
+                    request,
+                    env,
+                    method,
+                    ALLOW,
+                );
+            }
+        };
+
+        BEATS_CACHE.with_borrow_mut(|cache| {
+            if cache.len() >= BEATS_CACHE_MAX_ENTRIES && !cache.contains_key(&cache_key) {
+                cache.clear();
+            }
+            cache.insert(cache_key, generated.clone());
+        });
+
+        studio_text_response(
+            scenes::json_reply(200, &generated, "no-store"),
+            request,
+            env,
+            method,
+            ALLOW,
+        )
     }
 
     async fn studio_drafts_list(request: &Request, env: &Env, method: &str) -> Result<Response> {

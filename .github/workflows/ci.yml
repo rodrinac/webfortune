@@ -231,7 +231,7 @@ jobs:
           WEBFORTUNE_SKIP_WORKER_BUILD: "1"
         run: |
           nix develop --command bash -euo pipefail -c '
-            npm run worker:dev -- --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
+            npm run worker:dev -- --local --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
             trap "cat wrangler-dev.log; kill %1" EXIT
             for attempt in $(seq 1 60); do
               if curl -fsS http://127.0.0.1:8787/health; then break; fi
