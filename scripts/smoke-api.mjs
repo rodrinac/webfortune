@@ -418,6 +418,29 @@ assert.equal(rangedBytes.length, brandedLength);
 if (brandedCache !== null) {
   assert.equal(ranged.headers.get("x-og-cache"), "hit", "Range /og.png cache");
 }
+const scenesIndex = await request("/scenes/index.json");
+assert.match(
+  scenesIndex.headers.get("content-type") || "",
+  /application\/json/,
+  "/scenes/index.json content-type",
+);
+const scenesPayload = await scenesIndex.json();
+assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
+assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
+
+// Unauthenticated studio requests must fail closed (503 in local dev without
+// Access vars, 401 when Access vars are set on the Worker, or 302 at the edge).
+requests += 1;
+const studioBlocked = await fetch(`${base}/studio/drafts`, {
+  method: "GET",
+  redirect: "manual",
+  headers: origin ? { Origin: origin } : {},
+});
+assert.ok(
+  [302, 401, 403, 503].includes(studioBlocked.status),
+  `GET /studio/drafts must fail closed unauthenticated, got ${studioBlocked.status}`,
+);
+
 assert.ok(
   requests <= SMOKE_REQUEST_BUDGET,
   `smoke sent ${requests} requests; budget is ${SMOKE_REQUEST_BUDGET} so health probes fit in the 50/10s limit`,

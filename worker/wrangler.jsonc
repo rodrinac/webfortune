@@ -29,12 +29,11 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
-  // Uncomment after creating the R2 bucket (`wrangler r2 bucket create webfortune-scenes`).
-  // While commented out, public `/scenes/index.json` returns an empty list and
-  // `/studio/*` write routes report 503 until the bucket is attached.
-  // "r2_buckets": [
-  //   { "binding": "SCENES", "bucket_name": "webfortune-scenes" }
-  // ],
+  // Persistent R2 bucket for daily animated fortune scenes (`scenes/v1/...`)
+  // and private studio drafts (`drafts/...`).
+  "r2_buckets": [
+    { "binding": "SCENES", "bucket_name": "webfortune-scenes" }
+  ],
   // Replaces the API Gateway throttle, but per client IP instead of global.
   // OG_RATE_LIMITER only counts /og.png cache misses (PNG rasterization).
   "ratelimits": [
