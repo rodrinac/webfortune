@@ -21,6 +21,17 @@ pub fn is_pages_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("webfortune.app") || host.eq_ignore_ascii_case("www.webfortune.app")
 }
 
+/// Strips the same-origin `/studio/api` prefix served on the Pages host so the
+/// private studio can talk to the Worker API without cross-origin CORS or
+/// separate-host Cloudflare Access cookie issues.
+pub fn strip_studio_api_prefix(path: &str) -> Option<String> {
+    if path == "/studio/api" || path == "/studio/api/" {
+        return Some("/".to_string());
+    }
+    path.strip_prefix("/studio/api/")
+        .map(|rest| format!("/{rest}"))
+}
+
 pub fn query_mentions_fortune(query: &str) -> bool {
     query.split('&').any(|parameter| {
         parameter
@@ -456,5 +467,34 @@ mod tests {
         assert!(rewritten.contains("og:image:width\" content=\"1200\""));
         assert!(rewritten.contains("og:image:height\" content=\"1200\""));
         assert!(rewritten.contains("summary_large_image"));
+    }
+
+    #[test]
+    fn strip_studio_api_prefix_maps_same_origin_studio_api_paths() {
+        assert_eq!(
+            strip_studio_api_prefix("/studio/api"),
+            Some("/".to_string())
+        );
+        assert_eq!(
+            strip_studio_api_prefix("/studio/api/"),
+            Some("/".to_string())
+        );
+        assert_eq!(
+            strip_studio_api_prefix("/studio/api/categories"),
+            Some("/categories".to_string())
+        );
+        assert_eq!(
+            strip_studio_api_prefix("/studio/api/studio/drafts"),
+            Some("/studio/drafts".to_string())
+        );
+        assert_eq!(
+            strip_studio_api_prefix("/studio/api/studio/drafts/draft-1/frame/2"),
+            Some("/studio/drafts/draft-1/frame/2".to_string())
+        );
+        assert_eq!(strip_studio_api_prefix("/studio"), None);
+        assert_eq!(strip_studio_api_prefix("/studio/"), None);
+        assert_eq!(strip_studio_api_prefix("/studio/index.html"), None);
+        assert_eq!(strip_studio_api_prefix("/studio/apix"), None);
+        assert_eq!(strip_studio_api_prefix("/"), None);
     }
 }

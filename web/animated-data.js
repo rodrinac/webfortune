@@ -301,3 +301,18 @@ export function buildAnimatedQuery({ locale = "", date = "", cow = "", category 
   const text = params.toString();
   return text ? `?${text}` : "";
 }
+
+/**
+ * On the Cloudflare-proxied production hosts (`webfortune.app` /
+ * `www.webfortune.app`), the private studio talks to the Worker API over the
+ * same-origin `/studio/api` prefix so Cloudflare Access session cookies work
+ * without cross-origin CORS preflights or separate-host cookies. Local dev and
+ * Playwright preview keep the configured relative `/api` (or explicit override).
+ */
+export function resolveStudioApiBase(configuredBase, hostname = "") {
+  const host = String(hostname || "").toLowerCase();
+  if (host === "webfortune.app" || host === "www.webfortune.app") {
+    return "/studio/api";
+  }
+  return String(configuredBase || "/api").replace(/\/$/, "");
+}
