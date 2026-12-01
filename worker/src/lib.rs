@@ -213,8 +213,8 @@ mod runtime {
         let Some(cow) = asset(assets, &format!("cows/{}.txt", image.cow)).await else {
             return Err(api::text(503, "Failed to load cows.\n"));
         };
-        // The card is a speech bubble, so `$thoughts` stays the cowsay tail.
-        let cow = crate::cowsay::with_thoughts(&cow, "\\");
+        let thoughts = if image.think { "o" } else { "\\" };
+        let cow = crate::cowsay::with_thoughts(&cow, thoughts);
         let message = if let Some(fortune) = &image.fortune {
             match database(assets, &image.locale, &fortune.database)
                 .await
@@ -226,7 +226,12 @@ mod runtime {
         } else {
             card::BRAND_MESSAGE.to_string()
         };
-        Ok(card::render_fortune_card(&message, &cow, &image.cow))
+        Ok(card::render_fortune_card(
+            &message,
+            &cow,
+            &image.cow,
+            image.think,
+        ))
     }
 
     /// Serve `/og.png` from the Workers Cache API when possible. Cache misses
@@ -401,6 +406,7 @@ mod runtime {
             &target.locale,
             &target.cow,
             &target.fortune_id,
+            target.think,
         );
         let mut response = Response::from_html(preview::rewrite_share_html(&html, &meta))?;
         response

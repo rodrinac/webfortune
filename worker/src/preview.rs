@@ -70,7 +70,7 @@ pub fn page_url(query: &str) -> String {
     }
 }
 
-pub fn image_url(locale: &str, cow: &str, fortune_id: &str) -> String {
+pub fn image_url(locale: &str, cow: &str, fortune_id: &str, think: bool) -> String {
     let mut url = format!(
         "{IMAGE_ORIGIN}/og.png?locale={}&fortune={}",
         encode(locale),
@@ -80,12 +80,15 @@ pub fn image_url(locale: &str, cow: &str, fortune_id: &str) -> String {
         url.push_str("&cow=");
         url.push_str(&encode(cow));
     }
+    if think {
+        url.push_str("&think=true");
+    }
     url
 }
 
 /// Title, description, and image alt for one fortune. Both the title and the
 /// description contain the fortune text, which is what link-preview cards show.
-pub fn share_copy(fortune: &str) -> (String, String, String) {
+pub fn share_copy(fortune: &str, think: bool) -> (String, String, String) {
     let flat = flatten(fortune);
     let flat = if flat.is_empty() {
         "A little wisdom from a very wise cow.".to_string()
@@ -99,7 +102,8 @@ pub fn share_copy(fortune: &str) -> (String, String, String) {
     } else {
         truncate(&flat, 220)
     };
-    let alt = format!("An ASCII cow saying: {hook}");
+    let verb = if think { "thinking" } else { "saying" };
+    let alt = format!("An ASCII cow {verb}: {hook}");
     (title, description, alt)
 }
 
@@ -109,13 +113,14 @@ pub fn share_meta(
     locale: &str,
     cow: &str,
     fortune_id: &str,
+    think: bool,
 ) -> ShareMeta {
-    let (title, description, image_alt) = share_copy(fortune);
+    let (title, description, image_alt) = share_copy(fortune, think);
     ShareMeta {
         title,
         description,
         page_url: page_url(page_query),
-        image_url: image_url(locale, cow, fortune_id),
+        image_url: image_url(locale, cow, fortune_id, think),
         image_alt,
     }
 }
@@ -252,6 +257,7 @@ mod tests {
             "pt",
             "tux",
             "brasil-3",
+            false,
         )
     }
 
@@ -323,14 +329,17 @@ mod tests {
 
     #[test]
     fn share_copy_keeps_the_fortune_in_the_title_and_description() {
-        let (title, description, alt) = share_copy("  A wise cow\nwaits.  ");
+        let (title, description, alt) = share_copy("  A wise cow\nwaits.  ", false);
         assert_eq!(title, "webfortune — A wise cow waits.");
         assert!(description.contains("A wise cow waits."));
         assert!(description.contains("very wise cow"));
-        assert!(alt.contains("A wise cow waits."));
+        assert_eq!(alt, "An ASCII cow saying: A wise cow waits.");
+
+        let (_, _, think_alt) = share_copy("  A wise cow\nwaits.  ", true);
+        assert_eq!(think_alt, "An ASCII cow thinking: A wise cow waits.");
 
         let long = "word ".repeat(80);
-        let (title, description, _) = share_copy(&long);
+        let (title, description, _) = share_copy(&long, false);
         assert!(title.chars().count() < 110);
         assert!(title.ends_with('…'));
         assert!(description.ends_with('…'));
@@ -341,18 +350,47 @@ mod tests {
     #[test]
     fn image_and_page_urls_are_absolute() {
         assert_eq!(
-            image_url("pt", "default", "brasil-3"),
+            image_url("pt", "default", "brasil-3", false),
             "https://api.webfortune.app/og.png?locale=pt&fortune=brasil-3"
         );
         assert_eq!(
-            image_url("pt", "tux", "brasil-3"),
+            image_url("pt", "tux", "brasil-3", false),
             "https://api.webfortune.app/og.png?locale=pt&fortune=brasil-3&cow=tux"
+        );
+        assert_eq!(
+            image_url("pt", "default", "brasil-3", true),
+            "https://api.webfortune.app/og.png?locale=pt&fortune=brasil-3&think=true"
+        );
+        assert_eq!(
+            image_url("pt", "tux", "brasil-3", true),
+            "https://api.webfortune.app/og.png?locale=pt&fortune=brasil-3&cow=tux&think=true"
         );
         assert_eq!(
             page_url("locale=pt&fortune=brasil-3"),
             "https://webfortune.app/?locale=pt&fortune=brasil-3"
         );
         assert_eq!(page_url(""), "https://webfortune.app/");
+    }
+
+    #[test]
+    fn rewrite_preserves_think_in_meta_tags() {
+        let html = include_str!("../../web/index.html");
+        let meta = share_meta(
+            "Quiet pasture thoughts.",
+            "locale=pt&cow=tux&think=true&fortune=brasil-3",
+            "pt",
+            "tux",
+            "brasil-3",
+            true,
+        );
+        let rewritten = rewrite_share_html(html, &meta);
+        assert!(rewritten.contains(
+            "https://api.webfortune.app/og.png?locale=pt&amp;fortune=brasil-3&amp;cow=tux&amp;think=true"
+        ));
+        assert!(rewritten.contains(
+            "https://webfortune.app/?locale=pt&amp;cow=tux&amp;think=true&amp;fortune=brasil-3"
+        ));
+        assert!(rewritten.contains("An ASCII cow thinking: Quiet pasture thoughts."));
     }
 
     #[test]

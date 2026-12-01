@@ -80,6 +80,7 @@ pub struct OgImage {
     pub locale: String,
     pub cow: String,
     pub fortune: Option<OgFortune>,
+    pub think: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -101,6 +102,9 @@ pub fn og_cache_key(image: &OgImage) -> String {
             fortune.database, fortune.index
         ));
     }
+    if image.think {
+        query.push_str("&think=true");
+    }
     format!("https://og.cache.webfortune.invalid/og.png?{query}")
 }
 
@@ -113,6 +117,7 @@ pub struct ShareTarget {
     pub database: String,
     pub index: usize,
     pub fortune_id: String,
+    pub think: bool,
     pub page_query: String,
 }
 
@@ -829,6 +834,7 @@ struct OgQuery<'a> {
     category: &'a str,
     fortune: Option<&'a str>,
     cow: &'a str,
+    think: bool,
 }
 
 fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> {
@@ -865,6 +871,7 @@ fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> 
         locale: query.locale.to_string(),
         cow: query.cow.to_string(),
         fortune,
+        think: query.think,
     })
 }
 
@@ -875,6 +882,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
             category: "",
             fortune: None,
             cow: "default",
+            think: false,
         });
     };
 
@@ -882,6 +890,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
     let mut category = None;
     let mut fortune = None;
     let mut cow = None;
+    let mut think = None;
     for parameter in query.split('&') {
         if parameter.is_empty() {
             return Err(text(400, "Malformed query string.\n"));
@@ -894,6 +903,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
             "category" => &mut category,
             "fortune" => &mut fortune,
             "cow" => &mut cow,
+            "think" => &mut think,
             _ => return Err(text(400, OG_QUERY)),
         };
         if slot.replace(value).is_some() {
@@ -918,16 +928,23 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
     if !valid_resource_name(cow) {
         return Err(text(400, "Invalid cow.\n"));
     }
+    let think = match think {
+        None => false,
+        Some("true") => true,
+        Some(_) => return Err(text(400, "Invalid think.\n")),
+    };
 
     Ok(OgQuery {
         locale,
         category,
         fortune,
         cow,
+        think,
     })
 }
 
-const OG_QUERY: &str = "Only one locale, category, cow, and fortune parameter are supported.\n";
+const OG_QUERY: &str =
+    "Only one locale, category, cow, fortune, and think parameter are supported.\n";
 
 /// Resolves the fortune a permalink would show. Locale may be omitted: English
 /// is tried first, then the other installed locales, so an id that exists in
@@ -940,6 +957,7 @@ pub fn share_target(manifest: &Manifest, query: Option<&str>) -> Option<ShareTar
     let cow_param = single(query, "cow")
         .filter(|name| valid_resource_name(name) && manifest.cows.iter().any(|cow| cow == name));
     let category_param = single(query, "category").filter(|name| valid_resource_name(name));
+    let think = think_flag(query);
     let cow = cow_param.unwrap_or("default");
     if !manifest.cows.iter().any(|name| name == cow) {
         return None;
@@ -968,12 +986,14 @@ pub fn share_target(manifest: &Manifest, query: Option<&str>) -> Option<ShareTar
                 locale: locale.id.clone(),
                 cow: cow.to_string(),
                 fortune_id: fortune_id(&database, index),
+                think,
                 page_query: page_query(
                     locale_param.is_some() || locale.id != "en",
                     &locale.id,
                     cow_param.is_some().then_some(cow),
                     (category_param.is_some() && category == category_param.unwrap_or_default())
                         .then_some(category),
+                    think,
                     fortune,
                 ),
                 database,
@@ -989,6 +1009,7 @@ fn page_query(
     locale: &str,
     cow: Option<&str>,
     category: Option<&str>,
+    think: bool,
     fortune: &str,
 ) -> String {
     let mut query = String::new();
@@ -1009,8 +1030,28 @@ fn page_query(
     if let Some(category) = category.filter(|category| !category.is_empty()) {
         push("category", category);
     }
+    if think {
+        push("think", "true");
+    }
     push("fortune", fortune);
     query
+}
+
+/// Only a single `think=true` enables thought-bubble previews; malformed or
+/// repeated `think` parameters fall back to the speech bubble, matching the UI.
+fn think_flag(query: &str) -> bool {
+    let mut found = None;
+    for parameter in query.split('&') {
+        if parameter == "think" {
+            return false;
+        }
+        if let Some(value) = parameter.strip_prefix("think=") {
+            if found.replace(value).is_some() {
+                return false;
+            }
+        }
+    }
+    found == Some("true")
 }
 
 fn single<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -1613,6 +1654,7 @@ mod tests {
                 locale: "en".to_string(),
                 cow: "default".to_string(),
                 fortune: None,
+                think: false,
             })
         );
         assert_eq!(
@@ -1624,7 +1666,48 @@ mod tests {
                     database: "brasil".to_string(),
                     index: 3,
                 }),
+                think: false,
             })
+        );
+        assert_eq!(
+            get(
+                "/og.png",
+                Some("locale=pt&cow=tux&fortune=brasil-3&think=true")
+            ),
+            Action::OgImage(OgImage {
+                locale: "pt".to_string(),
+                cow: "tux".to_string(),
+                fortune: Some(OgFortune {
+                    database: "brasil".to_string(),
+                    index: 3,
+                }),
+                think: true,
+            })
+        );
+        assert_eq!(
+            get("/og.png", Some("think=true")),
+            Action::OgImage(OgImage {
+                locale: "en".to_string(),
+                cow: "default".to_string(),
+                fortune: None,
+                think: true,
+            })
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=false"))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=1"))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think="))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=true&think=true"))).body,
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("fortune=not-a-fortune"))).body,
@@ -1644,11 +1727,11 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("fortune=art-0&fortune=zippy-1"),)).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("format=json"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(reply_of(get("/og.png", Some("category=nope"))).status, 404);
     }
@@ -1659,10 +1742,21 @@ mod tests {
             locale: "en".to_string(),
             cow: "default".to_string(),
             fortune: None,
+            think: false,
         };
         assert_eq!(
             og_cache_key(&branded),
             "https://og.cache.webfortune.invalid/og.png?locale=en&cow=default"
+        );
+        let branded_think = OgImage {
+            locale: "en".to_string(),
+            cow: "default".to_string(),
+            fortune: None,
+            think: true,
+        };
+        assert_eq!(
+            og_cache_key(&branded_think),
+            "https://og.cache.webfortune.invalid/og.png?locale=en&cow=default&think=true"
         );
 
         let pinned = match get("/og.png", Some("cow=tux&fortune=brasil-3&locale=pt")) {
@@ -1679,6 +1773,28 @@ mod tests {
             "https://og.cache.webfortune.invalid/og.png?locale=pt&cow=tux&database=brasil&index=3"
         );
         assert_eq!(og_cache_key(&pinned), og_cache_key(&reordered));
+
+        let pinned_think = match get(
+            "/og.png",
+            Some("think=true&cow=tux&fortune=brasil-3&locale=pt"),
+        ) {
+            Action::OgImage(image) => image,
+            other => panic!("expected og image, got {other:?}"),
+        };
+        let reordered_think = match get(
+            "/og.png",
+            Some("locale=pt&cow=tux&fortune=brasil-3&think=true"),
+        ) {
+            Action::OgImage(image) => image,
+            other => panic!("expected og image, got {other:?}"),
+        };
+        assert_eq!(pinned_think, reordered_think);
+        assert_ne!(pinned_think, pinned);
+        assert_eq!(
+            og_cache_key(&pinned_think),
+            "https://og.cache.webfortune.invalid/og.png?locale=pt&cow=tux&database=brasil&index=3&think=true"
+        );
+        assert_ne!(og_cache_key(&pinned_think), og_cache_key(&pinned));
 
         // category alone does not change the branded card for a locale/cow.
         let with_category = match get("/og.png", Some("category=art&cow=tux")) {
@@ -1705,7 +1821,34 @@ mod tests {
         assert_eq!(pinned.database, "brasil");
         assert_eq!(pinned.index, 3);
         assert_eq!(pinned.fortune_id, "brasil-3");
+        assert!(!pinned.think);
         assert_eq!(pinned.page_query, "locale=pt&cow=tux&fortune=brasil-3");
+
+        let thinking = share_target(
+            &manifest(),
+            Some("locale=pt&cow=tux&category=brasil&think=true&fortune=brasil-3"),
+        )
+        .expect("think permalink");
+        assert!(thinking.think);
+        assert_eq!(
+            thinking.page_query,
+            "locale=pt&cow=tux&category=brasil&think=true&fortune=brasil-3"
+        );
+
+        let bad_think = share_target(&manifest(), Some("think=false&fortune=art-1"))
+            .expect("invalid think falls back to speech");
+        assert!(!bad_think.think);
+        assert_eq!(bad_think.page_query, "fortune=art-1");
+
+        let repeated_think = share_target(&manifest(), Some("think=true&think=true&fortune=art-1"))
+            .expect("repeated think falls back to speech");
+        assert!(!repeated_think.think);
+        assert_eq!(repeated_think.page_query, "fortune=art-1");
+
+        let bare_think = share_target(&manifest(), Some("think=true&think&fortune=art-1"))
+            .expect("bare think falls back to speech");
+        assert!(!bare_think.think);
+        assert_eq!(bare_think.page_query, "fortune=art-1");
 
         let implied = share_target(&manifest(), Some("fortune=brasil-1")).expect("locale search");
         assert_eq!(implied.locale, "pt");
@@ -1935,7 +2078,7 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("format=cowsay&cow=tux"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/categories", Some("locale=pt&format=json"))).body,
@@ -2708,7 +2851,7 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("length=short"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
     }
 
@@ -3215,11 +3358,11 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("daily=true"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("cow=tux&daily=true"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         // Routes that ignore the query string still ignore `daily`.
         assert_eq!(reply_of(get("/health", Some("daily=true"))).status, 200);

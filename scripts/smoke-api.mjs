@@ -378,7 +378,7 @@ if (brandedCache !== null) {
 }
 await png(`/og.png?fortune=${encodeURIComponent(randomId)}`);
 await png(
-  `/og.png?locale=pt&fortune=${encodeURIComponent(portugueseId)}`,
+  `/og.png?locale=pt&fortune=${encodeURIComponent(portugueseId)}&think=true`,
 );
 const headHealth = await request("/health", 200, "HEAD");
 assert.equal(headHealth.headers.get("content-type"), healthType);
