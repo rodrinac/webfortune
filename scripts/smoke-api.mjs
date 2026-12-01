@@ -428,9 +428,8 @@ const scenesPayload = await scenesIndex.json();
 assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
 assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
 
-// Unauthenticated studio requests must fail closed (503 in local dev without
-// Access vars, 401 when Access vars are set on the Worker, or 302 at the edge).
-requests += 1;
+// Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
+// in local dev without Access vars, 401 on the Worker, or 302 at the edge).
 const studioBlocked = await fetch(`${base}/studio/drafts`, {
   method: "GET",
   redirect: "manual",
