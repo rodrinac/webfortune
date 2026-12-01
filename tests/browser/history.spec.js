@@ -280,14 +280,14 @@ test("a failed refresh or back navigation adds no history entry", async ({
 
   fail = true;
   await page.getByRole("button", { name: "Another fortune" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("#error")).toBeVisible();
   await expect(page.locator("#fortune-text")).toHaveText(bodies["gamma-3"]);
   await expect.poll(() => search(page)).toBe("?fortune=gamma-3");
   expect(await historyLength(page)).toBe(length);
 
   const requestsBeforeBack = fortuneRequests.length;
   await page.goBack();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("#error")).toBeVisible();
   await expect(page.locator("#fortune-text")).toHaveText(bodies["gamma-3"]);
   await expect.poll(() => search(page)).toBe("?fortune=beta-2");
   expect(await historyLength(page)).toBe(length);

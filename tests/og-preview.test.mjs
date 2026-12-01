@@ -22,8 +22,8 @@ function metaContent(html, attribute, name) {
 test("the production build ships an absolute 1200x1200 Open Graph image", () => {
   const outDir = join(root, "build/og-preview-dist");
   execFileSync(
-    "npx",
-    ["vite", "build", "--outDir", join("..", "build/og-preview-dist"), "--emptyOutDir"],
+    process.execPath,
+    ["scripts/build-web.mjs", "--outDir", "build/og-preview-dist"],
     {
       cwd: root,
       env: {

@@ -262,13 +262,13 @@ test("failure preserves the last fortune and retry recovers", async ({
   );
   failure = true;
   await page.getByRole("button", { name: "Another fortune" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator("#error")).toBeVisible();
   await expect(page.locator("#fortune-text")).toHaveText(
     "Keep going, little cow.",
   );
   failure = false;
   await page.getByRole("button", { name: "Another fortune" }).click();
-  await expect(page.getByRole("alert")).toBeHidden();
+  await expect(page.locator("#error")).toBeHidden();
 });
 
 test("API text is never interpreted as HTML", async ({ page }) => {

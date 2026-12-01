@@ -1,7 +1,9 @@
+pub mod access;
 pub mod api;
 mod card;
 mod cowsay;
 mod preview;
+pub mod scenes;
 mod security;
 
 #[cfg(target_arch = "wasm32")]
@@ -11,11 +13,15 @@ mod runtime {
     use std::rc::Rc;
 
     use worker::{
-        event, js_sys, web_sys, Cache, Context, Env, Error, Fetch, Fetcher, Request, Response,
-        ResponseBody, Result,
+        event, js_sys, web_sys, Bucket, Cache, Context, Env, Error, Fetch, Fetcher, HttpMetadata,
+        Request, Response, ResponseBody, Result,
     };
 
+    use crate::access::{self, wasm_verify};
     use crate::api::{self, Action, Manifest, OgImage, Reply};
+    use crate::scenes::{
+        self, CreateDraftRequest, DraftMeta, PublishDraftRequest, SceneIndex, SceneRoute,
+    };
     use crate::{card, preview, security};
 
     // Assets are immutable per deployment, so each isolate parses them once.
@@ -143,8 +149,22 @@ mod runtime {
         iso.get(..10).unwrap_or("").to_string()
     }
 
+    fn utc_iso_timestamp() -> String {
+        js_sys::Date::new_0()
+            .to_iso_string()
+            .as_string()
+            .unwrap_or_default()
+    }
+
+    fn generate_job_id(today: &str) -> String {
+        let date_compact: String = today.chars().filter(|c| c.is_ascii_digit()).collect();
+        let rand_a = (js_sys::Math::random() * 4_294_967_296.0) as u32;
+        let rand_b = (js_sys::Math::random() * 65_536.0) as u32;
+        format!("draft-{date_compact}-{rand_a:08x}{rand_b:04x}")
+    }
+
     #[event(fetch)]
-    async fn fetch(request: Request, env: Env, _context: Context) -> Result<Response> {
+    async fn fetch(mut request: Request, env: Env, _context: Context) -> Result<Response> {
         let url = request.url()?;
         // webfortune.app rewrites permalink HTML. Every other site request is
         // fetched from the origin unchanged.
@@ -153,37 +173,830 @@ mod runtime {
         }
 
         let method = request.method().to_string();
-        let assets = env.assets("ASSETS")?;
+        let path = url.path().to_string();
 
-        let reply = if method != "OPTIONS"
-            && !within_rate_limit(&env, &request, "RATE_LIMITER").await
+        // Handle scene/studio OPTIONS preflight before auth and rate limits.
+        if let Some(SceneRoute::Options { studio, allow }) = scenes::parse_route(&method, &path) {
+            let reply = Reply {
+                status: 204,
+                headers: vec![("allow", allow.to_string())],
+                body: String::new(),
+            };
+            return if studio {
+                studio_text_response(reply, &request, &env, &method, allow)
+            } else {
+                text_response(reply, &request, &env, &method)
+            };
+        }
+
+        // Enforce Cloudflare Access on /studio/* (always) and on corpus routes
+        // when LOCK_CORPUS_TO_STUDIO=true.
+        let access_config = wasm_verify::config_from_env(&env);
+        if method != "OPTIONS"
+            && access::requires_access(&path, access_config.lock_corpus_to_studio)
         {
-            api::text(429, "Too many requests.\n")
-        } else {
-            match manifest(&assets).await {
-                Some(manifest) => {
-                    let today = utc_calendar_date();
-                    // A daily request draws from the UTC date inside `handle_at`.
-                    // `Math.random` would make two calls on the same day disagree.
-                    let random = if api::requests_daily_fortune(url.path(), url.query()) {
-                        0.0
-                    } else {
-                        js_sys::Math::random()
-                    };
-                    let action =
-                        api::handle_at(&method, url.path(), url.query(), &manifest, random, &today);
-                    match action {
-                        Action::OgImage(image) => {
-                            return og_png_response(image, &assets, &request, &env, &method).await;
-                        }
-                        other => resolve(&assets, other).await,
-                    }
-                }
-                None => api::text(503, "Fortune service unavailable.\n"),
+            if let Err(err) = wasm_verify::verify_request(&request, &access_config).await {
+                let is_studio = path == "/studio" || path.starts_with("/studio/");
+                return if is_studio {
+                    studio_text_response(
+                        scenes::studio_error(err.status(), err.message().trim()),
+                        &request,
+                        &env,
+                        &method,
+                        "GET, POST, PUT, DELETE, OPTIONS",
+                    )
+                } else {
+                    text_response(
+                        api::text(err.status(), err.message()),
+                        &request,
+                        &env,
+                        &method,
+                    )
+                };
             }
+        }
+
+        if method != "OPTIONS" && !within_rate_limit(&env, &request, "RATE_LIMITER").await {
+            return text_response(
+                api::text(429, "Too many requests.\n"),
+                &request,
+                &env,
+                &method,
+            );
+        }
+
+        // Dispatch /scenes/* and /studio/* routes.
+        if let Some(scene_route) = scenes::parse_route(&method, &path) {
+            return handle_scene_route(scene_route, &mut request, &env, &method).await;
+        }
+
+        let assets = env.assets("ASSETS")?;
+        let reply = match manifest(&assets).await {
+            Some(manifest) => {
+                let today = utc_calendar_date();
+                // A daily request draws from the UTC date inside `handle_at`.
+                // `Math.random` would make two calls on the same day disagree.
+                let random = if api::requests_daily_fortune(url.path(), url.query()) {
+                    0.0
+                } else {
+                    js_sys::Math::random()
+                };
+                let action =
+                    api::handle_at(&method, url.path(), url.query(), &manifest, random, &today);
+                match action {
+                    Action::OgImage(image) => {
+                        return og_png_response(image, &assets, &request, &env, &method).await;
+                    }
+                    other => resolve(&assets, other).await,
+                }
+            }
+            None => api::text(503, "Fortune service unavailable.\n"),
         };
 
         text_response(reply, &request, &env, &method)
+    }
+
+    async fn handle_scene_route(
+        route: SceneRoute,
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let today = utc_calendar_date();
+        match route {
+            SceneRoute::PublicIndex => public_index_response(request, env, method, &today).await,
+            SceneRoute::PublicManifest { locale, date } => {
+                public_manifest_response(&locale, &date, &today, request, env, method).await
+            }
+            SceneRoute::PublicFrame {
+                locale,
+                date,
+                frame,
+            } => public_frame_response(&locale, &date, frame, &today, request, env, method).await,
+            SceneRoute::StudioDraftsList => studio_drafts_list(request, env, method).await,
+            SceneRoute::StudioDraftCreate => {
+                studio_draft_create(request, env, method, &today).await
+            }
+            SceneRoute::StudioDraftGet { job_id } => {
+                studio_draft_get(&job_id, request, env, method).await
+            }
+            SceneRoute::StudioDraftDelete { job_id } => {
+                studio_draft_delete(&job_id, request, env, method).await
+            }
+            SceneRoute::StudioDraftFrameGet { job_id, frame } => {
+                studio_draft_frame_get(&job_id, frame, request, env, method).await
+            }
+            SceneRoute::StudioDraftFramePut { job_id, frame } => {
+                studio_draft_frame_put(&job_id, frame, request, env, method).await
+            }
+            SceneRoute::StudioDraftPublish { job_id } => {
+                studio_draft_publish(&job_id, request, env, method).await
+            }
+            SceneRoute::MethodNotAllowed { studio, allow } => {
+                let mut reply = if studio {
+                    scenes::studio_error(405, "Method not allowed.")
+                } else {
+                    api::text(405, "Method not allowed.\n")
+                };
+                reply.headers.push(("allow", allow.to_string()));
+                if studio {
+                    studio_text_response(reply, request, env, method, allow)
+                } else {
+                    text_response(reply, request, env, method)
+                }
+            }
+            SceneRoute::NotFound { studio } => {
+                if studio {
+                    studio_text_response(
+                        scenes::studio_error(404, "Not found."),
+                        request,
+                        env,
+                        method,
+                        "GET, POST, PUT, DELETE, OPTIONS",
+                    )
+                } else {
+                    text_response(api::text(404, "Not found.\n"), request, env, method)
+                }
+            }
+            SceneRoute::Options { studio, allow } => {
+                let reply = Reply {
+                    status: 204,
+                    headers: vec![("allow", allow.to_string())],
+                    body: String::new(),
+                };
+                if studio {
+                    studio_text_response(reply, request, env, method, allow)
+                } else {
+                    text_response(reply, request, env, method)
+                }
+            }
+        }
+    }
+
+    async fn read_r2_json<T: serde::de::DeserializeOwned>(bucket: &Bucket, key: &str) -> Option<T> {
+        let obj = bucket.get(key).execute().await.ok()??;
+        let text = obj.body()?.text().await.ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    async fn read_r2_bytes(bucket: &Bucket, key: &str) -> Option<Vec<u8>> {
+        let obj = bucket.get(key).execute().await.ok()??;
+        obj.body()?.bytes().await.ok()
+    }
+
+    async fn write_r2_json<T: serde::Serialize>(
+        bucket: &Bucket,
+        key: &str,
+        value: &T,
+        cache_control: &str,
+    ) -> std::result::Result<(), &'static str> {
+        let json = serde_json::to_string(value).map_err(|_| "Failed to serialize JSON.")?;
+        let metadata = HttpMetadata {
+            content_type: Some("application/json; charset=utf-8".to_string()),
+            cache_control: Some(cache_control.to_string()),
+            ..Default::default()
+        };
+        bucket
+            .put(key, json)
+            .http_metadata(metadata)
+            .execute()
+            .await
+            .map_err(|_| "Failed to write R2 object.")?;
+        Ok(())
+    }
+
+    async fn write_r2_jpeg(
+        bucket: &Bucket,
+        key: &str,
+        bytes: Vec<u8>,
+        cache_control: &str,
+    ) -> std::result::Result<(), &'static str> {
+        let metadata = HttpMetadata {
+            content_type: Some("image/jpeg".to_string()),
+            cache_control: Some(cache_control.to_string()),
+            ..Default::default()
+        };
+        bucket
+            .put(key, bytes)
+            .http_metadata(metadata)
+            .execute()
+            .await
+            .map_err(|_| "Failed to write R2 JPEG.")?;
+        Ok(())
+    }
+
+    async fn public_index_response(
+        request: &Request,
+        env: &Env,
+        method: &str,
+        today: &str,
+    ) -> Result<Response> {
+        let Ok(bucket) = env.bucket("SCENES") else {
+            return text_response(
+                scenes::json_reply(200, &SceneIndex::default(), "public, max-age=60"),
+                request,
+                env,
+                method,
+            );
+        };
+
+        let cache = Cache::default();
+        let cache_key = scenes::index_cache_key();
+        if let Some(mut cached) = cache.get(cache_key, true).await? {
+            let headers = cached.headers().clone();
+            *cached.headers_mut() = headers;
+            apply_api_security_headers(&mut cached)?;
+            apply_cors_headers(&mut cached, request, env, method)?;
+            return maybe_head(cached, method == "HEAD");
+        }
+
+        let stored: SceneIndex = read_r2_json(&bucket, scenes::INDEX_KEY)
+            .await
+            .unwrap_or_default();
+        let filtered = scenes::filter_public_index(&stored, today);
+        let reply = scenes::json_reply(200, &filtered, "public, max-age=300");
+        let mut response = Response::ok(reply.body)?.with_status(reply.status);
+        for (name, value) in reply.headers {
+            response.headers_mut().set(name, &value)?;
+        }
+        let cached = response.cloned()?;
+        let _ = cache.put(cache_key, cached).await;
+        apply_cors_headers(&mut response, request, env, method)?;
+        maybe_head(response, method == "HEAD")
+    }
+
+    async fn public_manifest_response(
+        locale: &str,
+        date: &str,
+        today: &str,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        if !scenes::is_date_public(date, today) {
+            return text_response(api::text(404, "Scene not found.\n"), request, env, method);
+        }
+        let Ok(bucket) = env.bucket("SCENES") else {
+            return text_response(api::text(404, "Scene not found.\n"), request, env, method);
+        };
+        let cache = Cache::default();
+        let cache_key = scenes::manifest_cache_key(locale, date);
+        if let Some(mut cached) = cache.get(cache_key.as_str(), true).await? {
+            let headers = cached.headers().clone();
+            *cached.headers_mut() = headers;
+            apply_api_security_headers(&mut cached)?;
+            apply_cors_headers(&mut cached, request, env, method)?;
+            return maybe_head(cached, method == "HEAD");
+        }
+
+        let key = scenes::published_manifest_key(locale, date);
+        let Some(manifest_bytes) = read_r2_bytes(&bucket, &key).await else {
+            return text_response(api::text(404, "Scene not found.\n"), request, env, method);
+        };
+        let mut response = Response::from_bytes(manifest_bytes)?.with_status(200);
+        response
+            .headers_mut()
+            .set("content-type", "application/json; charset=utf-8")?;
+        response
+            .headers_mut()
+            .set("cache-control", "public, max-age=31536000, immutable")?;
+        apply_api_security_headers(&mut response)?;
+        let cached = response.cloned()?;
+        let _ = cache.put(cache_key.as_str(), cached).await;
+        apply_cors_headers(&mut response, request, env, method)?;
+        maybe_head(response, method == "HEAD")
+    }
+
+    async fn public_frame_response(
+        locale: &str,
+        date: &str,
+        frame: u8,
+        today: &str,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        if !scenes::is_date_public(date, today) {
+            return text_response(api::text(404, "Frame not found.\n"), request, env, method);
+        }
+        let Ok(bucket) = env.bucket("SCENES") else {
+            return text_response(api::text(404, "Frame not found.\n"), request, env, method);
+        };
+        let cache = Cache::default();
+        let cache_key = scenes::frame_cache_key(locale, date, frame);
+        if let Some(mut cached) = cache.get(cache_key.as_str(), true).await? {
+            let headers = cached.headers().clone();
+            *cached.headers_mut() = headers;
+            apply_api_security_headers(&mut cached)?;
+            apply_cors_headers(&mut cached, request, env, method)?;
+            return maybe_head(cached, method == "HEAD");
+        }
+
+        let key = scenes::published_frame_key(locale, date, frame);
+        let Some(jpeg) = read_r2_bytes(&bucket, &key).await else {
+            return text_response(api::text(404, "Frame not found.\n"), request, env, method);
+        };
+        let mut response = Response::from_bytes(jpeg)?.with_status(200);
+        response.headers_mut().set("content-type", "image/jpeg")?;
+        response
+            .headers_mut()
+            .set("cache-control", "public, max-age=31536000, immutable")?;
+        apply_api_security_headers(&mut response)?;
+        let cached = response.cloned()?;
+        let _ = cache.put(cache_key.as_str(), cached).await;
+        apply_cors_headers(&mut response, request, env, method)?;
+        maybe_head(response, method == "HEAD")
+    }
+
+    fn require_bucket(env: &Env) -> std::result::Result<Bucket, Reply> {
+        env.bucket("SCENES").map_err(|_| {
+            scenes::studio_error(503, "Scenes storage (R2 binding SCENES) is not configured.")
+        })
+    }
+
+    async fn studio_drafts_list(request: &Request, env: &Env, method: &str) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, POST, OPTIONS");
+            }
+        };
+        let listed = bucket
+            .list()
+            .prefix(scenes::DRAFTS_PREFIX)
+            .limit(200)
+            .execute()
+            .await?;
+        let mut drafts: Vec<DraftMeta> = Vec::new();
+        for obj in listed.objects() {
+            let key = obj.key();
+            if key.ends_with("/meta.json") {
+                if let Some(meta) = read_r2_json::<DraftMeta>(&bucket, &key).await {
+                    drafts.push(meta);
+                }
+            }
+        }
+        drafts.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        #[derive(serde::Serialize)]
+        struct ListBody {
+            drafts: Vec<DraftMeta>,
+        }
+        studio_text_response(
+            scenes::json_reply(200, &ListBody { drafts }, "no-store"),
+            request,
+            env,
+            method,
+            "GET, POST, OPTIONS",
+        )
+    }
+
+    async fn studio_draft_create(
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+        today: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, POST, OPTIONS");
+            }
+        };
+        let body = request.text().await.unwrap_or_default();
+        let req_payload: CreateDraftRequest = match serde_json::from_str(&body) {
+            Ok(p) => p,
+            Err(_) => {
+                return studio_text_response(
+                    scenes::studio_error(400, "Invalid JSON payload."),
+                    request,
+                    env,
+                    method,
+                    "GET, POST, OPTIONS",
+                );
+            }
+        };
+        let assets = env.assets("ASSETS")?;
+        let Some(corpus_manifest) = manifest(&assets).await else {
+            return studio_text_response(
+                scenes::studio_error(503, "Fortune corpus manifest unavailable."),
+                request,
+                env,
+                method,
+                "GET, POST, OPTIONS",
+            );
+        };
+        let target = match scenes::validate_create_draft_request(&req_payload, &corpus_manifest) {
+            Ok(t) => t,
+            Err(msg) => {
+                return studio_text_response(
+                    scenes::studio_error(400, msg),
+                    request,
+                    env,
+                    method,
+                    "GET, POST, OPTIONS",
+                );
+            }
+        };
+        let Some(fortune_body) = database(&assets, &target.locale, &target.database)
+            .await
+            .and_then(|list| list.get(target.index).cloned())
+        else {
+            return studio_text_response(
+                scenes::studio_error(503, "Failed to load fortune text."),
+                request,
+                env,
+                method,
+                "GET, POST, OPTIONS",
+            );
+        };
+        if let Err(msg) = scenes::validate_fortune_eligibility(&fortune_body) {
+            return studio_text_response(
+                scenes::studio_error(422, msg),
+                request,
+                env,
+                method,
+                "GET, POST, OPTIONS",
+            );
+        }
+
+        let job_id = generate_job_id(today);
+        let draft = DraftMeta {
+            job_id: job_id.clone(),
+            status: "awaiting_frames".to_string(),
+            created_at: utc_iso_timestamp(),
+            locale: target.locale,
+            fortune_id: target.fortune_id,
+            category: target.database,
+            cow: target.cow,
+            think: target.think,
+            fortune: fortune_body,
+            style_version: scenes::STYLE_VERSION.to_string(),
+            beats: target.beats,
+            alt: target.alt,
+            shake_beat: target.shake_beat,
+            frames_uploaded: Vec::new(),
+            published_date: None,
+        };
+        if let Err(msg) = write_r2_json(
+            &bucket,
+            &scenes::draft_meta_key(&job_id),
+            &draft,
+            "no-store",
+        )
+        .await
+        {
+            return studio_text_response(
+                scenes::studio_error(500, msg),
+                request,
+                env,
+                method,
+                "GET, POST, OPTIONS",
+            );
+        }
+        studio_text_response(
+            scenes::json_reply(201, &draft, "no-store"),
+            request,
+            env,
+            method,
+            "GET, POST, OPTIONS",
+        )
+    }
+
+    async fn studio_draft_get(
+        job_id: &str,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, DELETE, OPTIONS");
+            }
+        };
+        let Some(draft) = read_r2_json::<DraftMeta>(&bucket, &scenes::draft_meta_key(job_id)).await
+        else {
+            return studio_text_response(
+                scenes::studio_error(404, "Draft not found."),
+                request,
+                env,
+                method,
+                "GET, DELETE, OPTIONS",
+            );
+        };
+        studio_text_response(
+            scenes::json_reply(200, &draft, "no-store"),
+            request,
+            env,
+            method,
+            "GET, DELETE, OPTIONS",
+        )
+    }
+
+    async fn studio_draft_delete(
+        job_id: &str,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, DELETE, OPTIONS");
+            }
+        };
+        let _ = bucket.delete(scenes::draft_meta_key(job_id)).await;
+        for frame in 1..=scenes::FRAME_COUNT {
+            let _ = bucket.delete(scenes::draft_frame_key(job_id, frame)).await;
+        }
+        #[derive(serde::Serialize)]
+        struct DeletedBody<'a> {
+            deleted: bool,
+            #[serde(rename = "jobId")]
+            job_id: &'a str,
+        }
+        studio_text_response(
+            scenes::json_reply(
+                200,
+                &DeletedBody {
+                    deleted: true,
+                    job_id,
+                },
+                "no-store",
+            ),
+            request,
+            env,
+            method,
+            "GET, DELETE, OPTIONS",
+        )
+    }
+
+    async fn studio_draft_frame_get(
+        job_id: &str,
+        frame: u8,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, PUT, OPTIONS");
+            }
+        };
+        let Some(bytes) = read_r2_bytes(&bucket, &scenes::draft_frame_key(job_id, frame)).await
+        else {
+            return studio_text_response(
+                scenes::studio_error(404, "Draft frame not found."),
+                request,
+                env,
+                method,
+                "GET, PUT, OPTIONS",
+            );
+        };
+        let mut response = Response::from_bytes(bytes)?.with_status(200);
+        response.headers_mut().set("content-type", "image/jpeg")?;
+        response.headers_mut().set("cache-control", "no-store")?;
+        response
+            .headers_mut()
+            .set("x-robots-tag", "noindex, nofollow")?;
+        apply_api_security_headers(&mut response)?;
+        apply_studio_cors_headers(&mut response, request, env, method, "GET, PUT, OPTIONS")?;
+        Ok(response)
+    }
+
+    async fn studio_draft_frame_put(
+        job_id: &str,
+        frame: u8,
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, PUT, OPTIONS");
+            }
+        };
+        let Some(mut draft) =
+            read_r2_json::<DraftMeta>(&bucket, &scenes::draft_meta_key(job_id)).await
+        else {
+            return studio_text_response(
+                scenes::studio_error(404, "Draft not found."),
+                request,
+                env,
+                method,
+                "GET, PUT, OPTIONS",
+            );
+        };
+        let bytes = request.bytes().await.unwrap_or_default();
+        if !scenes::is_valid_jpeg(&bytes) {
+            return studio_text_response(
+                scenes::studio_error(400, "Frame must be a valid JPEG (max 4 MiB)."),
+                request,
+                env,
+                method,
+                "GET, PUT, OPTIONS",
+            );
+        }
+        if let Err(msg) = write_r2_jpeg(
+            &bucket,
+            &scenes::draft_frame_key(job_id, frame),
+            bytes,
+            "no-store",
+        )
+        .await
+        {
+            return studio_text_response(
+                scenes::studio_error(500, msg),
+                request,
+                env,
+                method,
+                "GET, PUT, OPTIONS",
+            );
+        }
+        scenes::mark_frame_uploaded(&mut draft, frame);
+        if let Err(msg) =
+            write_r2_json(&bucket, &scenes::draft_meta_key(job_id), &draft, "no-store").await
+        {
+            return studio_text_response(
+                scenes::studio_error(500, msg),
+                request,
+                env,
+                method,
+                "GET, PUT, OPTIONS",
+            );
+        }
+        studio_text_response(
+            scenes::json_reply(200, &draft, "no-store"),
+            request,
+            env,
+            method,
+            "GET, PUT, OPTIONS",
+        )
+    }
+
+    async fn studio_draft_publish(
+        job_id: &str,
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "POST, OPTIONS");
+            }
+        };
+        let body = request.text().await.unwrap_or_default();
+        let payload: PublishDraftRequest = match serde_json::from_str(&body) {
+            Ok(p) => p,
+            Err(_) => {
+                return studio_text_response(
+                    scenes::studio_error(400, "Expected JSON body with YYYY-MM-DD date."),
+                    request,
+                    env,
+                    method,
+                    "POST, OPTIONS",
+                );
+            }
+        };
+        if !scenes::is_valid_iso_date(&payload.date) {
+            return studio_text_response(
+                scenes::studio_error(400, "Invalid publish date (expected YYYY-MM-DD)."),
+                request,
+                env,
+                method,
+                "POST, OPTIONS",
+            );
+        }
+        let Some(mut draft) =
+            read_r2_json::<DraftMeta>(&bucket, &scenes::draft_meta_key(job_id)).await
+        else {
+            return studio_text_response(
+                scenes::studio_error(404, "Draft not found."),
+                request,
+                env,
+                method,
+                "POST, OPTIONS",
+            );
+        };
+        if !scenes::draft_has_all_frames(&draft) {
+            return studio_text_response(
+                scenes::studio_error(409, "All 4 JPEG frames must be uploaded before publishing."),
+                request,
+                env,
+                method,
+                "POST, OPTIONS",
+            );
+        }
+
+        let mut frame_sizes = [0usize; 4];
+        let cache = Cache::default();
+        for frame in 1..=scenes::FRAME_COUNT {
+            let Some(bytes) = read_r2_bytes(&bucket, &scenes::draft_frame_key(job_id, frame)).await
+            else {
+                return studio_text_response(
+                    scenes::studio_error(409, "Missing draft frame in storage."),
+                    request,
+                    env,
+                    method,
+                    "POST, OPTIONS",
+                );
+            };
+            frame_sizes[usize::from(frame - 1)] = bytes.len();
+            let pub_key = scenes::published_frame_key(&draft.locale, &payload.date, frame);
+            if let Err(msg) = write_r2_jpeg(
+                &bucket,
+                &pub_key,
+                bytes,
+                "public, max-age=31536000, immutable",
+            )
+            .await
+            {
+                return studio_text_response(
+                    scenes::studio_error(500, msg),
+                    request,
+                    env,
+                    method,
+                    "POST, OPTIONS",
+                );
+            }
+            let _ = cache
+                .delete(
+                    scenes::frame_cache_key(&draft.locale, &payload.date, frame),
+                    true,
+                )
+                .await;
+        }
+
+        let published_manifest =
+            scenes::build_published_manifest(&draft, &payload.date, frame_sizes);
+        let manifest_key = scenes::published_manifest_key(&draft.locale, &payload.date);
+        if let Err(msg) = write_r2_json(
+            &bucket,
+            &manifest_key,
+            &published_manifest,
+            "public, max-age=31536000, immutable",
+        )
+        .await
+        {
+            return studio_text_response(
+                scenes::studio_error(500, msg),
+                request,
+                env,
+                method,
+                "POST, OPTIONS",
+            );
+        }
+        let _ = cache
+            .delete(
+                scenes::manifest_cache_key(&draft.locale, &payload.date),
+                true,
+            )
+            .await;
+
+        let mut index: SceneIndex = read_r2_json(&bucket, scenes::INDEX_KEY)
+            .await
+            .unwrap_or_default();
+        let entry = scenes::build_index_entry(&draft, &payload.date);
+        scenes::upsert_index_entry(&mut index, entry.clone());
+        if let Err(msg) =
+            write_r2_json(&bucket, scenes::INDEX_KEY, &index, "public, max-age=300").await
+        {
+            return studio_text_response(
+                scenes::studio_error(500, msg),
+                request,
+                env,
+                method,
+                "POST, OPTIONS",
+            );
+        }
+        let _ = cache.delete(scenes::index_cache_key(), true).await;
+
+        draft.status = "published".to_string();
+        draft.published_date = Some(payload.date.clone());
+        let _ = write_r2_json(&bucket, &scenes::draft_meta_key(job_id), &draft, "no-store").await;
+
+        #[derive(serde::Serialize)]
+        struct PublishResponse {
+            entry: scenes::SceneIndexEntry,
+            manifest: scenes::SceneManifest,
+        }
+        studio_text_response(
+            scenes::json_reply(
+                200,
+                &PublishResponse {
+                    entry,
+                    manifest: published_manifest,
+                },
+                "no-store",
+            ),
+            request,
+            env,
+            method,
+            "POST, OPTIONS",
+        )
     }
 
     async fn fortune_cow_reply(
@@ -321,6 +1134,66 @@ mod runtime {
         maybe_head(response, method == "HEAD")
     }
 
+    fn studio_text_response(
+        mut reply: Reply,
+        request: &Request,
+        env: &Env,
+        method: &str,
+        allow_methods: &str,
+    ) -> Result<Response> {
+        let allowed_origins = env
+            .var("CORS_ALLOWED_ORIGINS")
+            .map(|origins| origins.to_string())
+            .unwrap_or_default();
+        let origin = request.headers().get("origin")?;
+        scenes::apply_studio_headers(
+            &mut reply,
+            method,
+            origin.as_deref(),
+            &allowed_origins,
+            allow_methods,
+        );
+
+        let mut response = if reply.body.is_empty() {
+            Response::empty()?
+        } else {
+            Response::ok(reply.body)?
+        }
+        .with_status(reply.status);
+        for (name, value) in reply.headers {
+            response.headers_mut().set(name, &value)?;
+        }
+        maybe_head(response, method == "HEAD")
+    }
+
+    fn apply_studio_cors_headers(
+        response: &mut Response,
+        request: &Request,
+        env: &Env,
+        method: &str,
+        allow_methods: &str,
+    ) -> Result<()> {
+        let allowed_origins = env
+            .var("CORS_ALLOWED_ORIGINS")
+            .map(|origins| origins.to_string())
+            .unwrap_or_default();
+        let origin = request.headers().get("origin")?;
+        let mut reply = api::text(200, "");
+        scenes::apply_studio_headers(
+            &mut reply,
+            method,
+            origin.as_deref(),
+            &allowed_origins,
+            allow_methods,
+        );
+        for (name, value) in reply.headers {
+            if name.starts_with("access-control") || name == "vary" {
+                response.headers_mut().set(name, &value)?;
+            }
+        }
+        Ok(())
+    }
+
     /// HEAD keeps the GET status and headers, including content-length when the
     /// body length is known, and sends no body.
     fn maybe_head(response: Response, omit_body: bool) -> Result<Response> {
@@ -367,13 +1240,14 @@ mod runtime {
     }
 
     async fn proxy_site(request: Request, url: worker::Url, env: &Env) -> Result<Response> {
+        let is_studio_path = url.path() == "/studio" || url.path().starts_with("/studio/");
         let query = url.query().map(str::to_owned);
         let Some(plan) = preview::permalink_plan(request.method().as_ref(), query.as_deref())
         else {
             // Non-permalink requests keep the origin body, status, and cache
             // headers. HTML also gets the security headers; other assets do not.
             let mut response = Fetch::Request(request).send().await?;
-            apply_html_security_headers(&mut response)?;
+            apply_html_security_headers(&mut response, is_studio_path)?;
             return Ok(response);
         };
 
@@ -383,22 +1257,22 @@ mod runtime {
         let mut origin = Fetch::Request(upstream).send().await?;
         let content_type = origin.headers().get("content-type")?.unwrap_or_default();
         if origin.status_code() != 200 || !security::is_html_content_type(&content_type) {
-            apply_html_security_headers(&mut origin)?;
+            apply_html_security_headers(&mut origin, is_studio_path)?;
             return maybe_head(origin, plan.omit_body);
         }
         let html = origin.text().await?;
         let assets = env.assets("ASSETS")?;
         let Some(manifest) = manifest(&assets).await else {
-            return html_response(html, plan.omit_body);
+            return html_response(html, plan.omit_body, is_studio_path);
         };
         let Some(target) = api::share_target(&manifest, query.as_deref()) else {
-            return html_response(html, plan.omit_body);
+            return html_response(html, plan.omit_body, is_studio_path);
         };
         let Some(fortune) = database(&assets, &target.locale, &target.database)
             .await
             .and_then(|fortunes| fortunes.get(target.index).cloned())
         else {
-            return html_response(html, plan.omit_body);
+            return html_response(html, plan.omit_body, is_studio_path);
         };
         let meta = preview::share_meta(
             &fortune,
@@ -415,7 +1289,7 @@ mod runtime {
         response
             .headers_mut()
             .set("x-webfortune-preview", "fortune")?;
-        apply_html_security_headers(&mut response)?;
+        apply_html_security_headers(&mut response, is_studio_path)?;
         // Range is ignored: the rewritten document is the full 200 representation.
         maybe_head(response, plan.omit_body)
     }
@@ -433,12 +1307,12 @@ mod runtime {
         Ok(edge.into())
     }
 
-    fn html_response(html: String, omit_body: bool) -> Result<Response> {
+    fn html_response(html: String, omit_body: bool, noindex: bool) -> Result<Response> {
         let mut response = Response::from_html(html)?;
         response
             .headers_mut()
             .set("cache-control", "private, no-store")?;
-        apply_html_security_headers(&mut response)?;
+        apply_html_security_headers(&mut response, noindex)?;
         maybe_head(response, omit_body)
     }
 
@@ -448,7 +1322,7 @@ mod runtime {
     /// immutable. Copying into a new header list makes the additions possible
     /// and leaves every origin header, including cache-control, in place.
     /// Non-HTML responses are returned untouched.
-    fn apply_html_security_headers(response: &mut Response) -> Result<()> {
+    fn apply_html_security_headers(response: &mut Response, noindex: bool) -> Result<()> {
         let content_type = response.headers().get("content-type")?.unwrap_or_default();
         if !security::is_html_content_type(&content_type) {
             return Ok(());
@@ -456,6 +1330,10 @@ mod runtime {
         let headers = response.headers().clone();
         for (name, value) in security::html_security_headers() {
             headers.set(&name, &value)?;
+        }
+        if noindex {
+            headers.set("x-robots-tag", "noindex, nofollow")?;
+            headers.set("cache-control", "private, no-store")?;
         }
         *response.headers_mut() = headers;
         Ok(())

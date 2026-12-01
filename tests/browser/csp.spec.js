@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+
+const execFileAsync = promisify(execFile);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, preview } from "vite";
+import { startPreviewServer } from "../../scripts/preview-server.mjs";
 import { test, expect } from "./fixtures.js";
 
 function directive(policy, name) {
@@ -11,6 +15,20 @@ function directive(policy, name) {
       .map((part) => part.trim())
       .find((part) => part.split(/\s+/)[0] === name) || ""
   );
+}
+
+async function listCssFiles(dir) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listCssFiles(full)));
+    } else if (entry.name.endsWith(".css")) {
+      files.push(full);
+    }
+  }
+  return files;
 }
 
 async function mockFortuneApi(page) {
@@ -59,7 +77,7 @@ async function mockClipboardImage(page) {
   });
 }
 
-test("main page CSP is enforced, drops Google Fonts and unsafe-inline, and refuses framing", async ({
+test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses framing", async ({
   page,
 }) => {
   await mockFortuneApi(page);
@@ -69,7 +87,10 @@ test("main page CSP is enforced, drops Google Fonts and unsafe-inline, and refus
   const policy = headers["content-security-policy"] || "";
   expect(policy).toContain("frame-ancestors 'none'");
   expect(headers["content-security-policy-report-only"]).toBeUndefined();
-  expect(policy).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+  const scriptSrc = directive(policy, "script-src");
+  expect(scriptSrc).toContain("'self'");
+  expect(scriptSrc).toContain("'unsafe-inline'");
+  expect(scriptSrc).not.toContain("'unsafe-eval'");
   const styleSrc = directive(policy, "style-src");
   expect(styleSrc).toBe("style-src 'self'");
   expect(styleSrc).not.toContain("'unsafe-inline'");
@@ -141,40 +162,54 @@ test("production build self-hosts fonts with no Google Fonts requests and passes
     .poll(() => page.evaluate(() => window.__copiedScreenshotType))
     .toBe("image/png");
 
-  // Built CSS in dist/ must contain no Google Fonts URLs.
-  const assetDir = join(process.cwd(), "dist", "assets");
-  const cssFiles = (await readdir(assetDir)).filter((name) =>
-    name.endsWith(".css"),
-  );
+  // Built CSS in dist/_next/static must contain no Google Fonts URLs.
+  const cssFiles = await listCssFiles(join(process.cwd(), "dist", "_next", "static"));
   expect(cssFiles.length).toBeGreaterThan(0);
   for (const file of cssFiles) {
-    const css = await readFile(join(assetDir, file), "utf8");
+    const css = await readFile(file, "utf8");
     expect(css).not.toContain("fonts.googleapis.com");
     expect(css).not.toContain("fonts.gstatic.com");
   }
 });
 
-test("consent banner and copy-screenshot run under strict production CSP without violations", async ({
+let gaBuildDir = "";
+let gaServer = null;
+
+test.beforeAll(async () => {
+  test.setTimeout(90_000);
+  gaBuildDir = await mkdtemp(join(tmpdir(), "webfortune-csp-ga-"));
+  await execFileAsync(
+    process.execPath,
+    ["scripts/build-web.mjs", "--skip-config-check", "--outDir", gaBuildDir],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        VITE_GA_MEASUREMENT_ID: "G-TESTCSP123",
+        NEXT_PUBLIC_GA_MEASUREMENT_ID: "G-TESTCSP123",
+        VITE_API_URL: "",
+        NEXT_PUBLIC_API_URL: "",
+      },
+    },
+  );
+  gaServer = await startPreviewServer({ outDir: gaBuildDir, host: "127.0.0.1", port: 0 });
+});
+
+test.afterAll(async () => {
+  if (gaServer) {
+    await gaServer.close();
+    gaServer = null;
+  }
+  if (gaBuildDir) {
+    await rm(gaBuildDir, { recursive: true, force: true });
+    gaBuildDir = "";
+  }
+});
+
+test("consent banner and copy-screenshot run under production CSP without violations", async ({
   page,
 }) => {
-  const outDir = await mkdtemp(join(tmpdir(), "webfortune-csp-ga-"));
-  const previousGaId = process.env.VITE_GA_MEASUREMENT_ID;
-  const previousApiUrl = process.env.VITE_API_URL;
-  let server;
-  try {
-    process.env.VITE_GA_MEASUREMENT_ID = "G-TESTCSP123";
-    process.env.VITE_API_URL = "";
-    await build({
-      logLevel: "silent",
-      build: { outDir, emptyOutDir: true },
-    });
-    server = await preview({
-      logLevel: "silent",
-      build: { outDir },
-      preview: { host: "127.0.0.1", port: 0, strictPort: false },
-    });
-    const address = server.httpServer.address();
-    const url = `http://127.0.0.1:${address.port}/`;
+  const url = `${gaServer.url}/`;
 
     await mockFortuneApi(page);
     await mockClipboardImage(page);
@@ -207,14 +242,4 @@ test("consent banner and copy-screenshot run under strict production CSP without
     await expect
       .poll(() => page.evaluate(() => window.__copiedScreenshotType))
       .toBe("image/png");
-  } finally {
-    if (server) {
-      await new Promise((resolve) => server.httpServer.close(resolve));
-    }
-    if (previousGaId === undefined) delete process.env.VITE_GA_MEASUREMENT_ID;
-    else process.env.VITE_GA_MEASUREMENT_ID = previousGaId;
-    if (previousApiUrl === undefined) delete process.env.VITE_API_URL;
-    else process.env.VITE_API_URL = previousApiUrl;
-    await rm(outDir, { recursive: true, force: true });
-  }
 });

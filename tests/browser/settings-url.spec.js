@@ -156,11 +156,13 @@ test("drops unknown, malformed, and unavailable settings", async ({ page }) => {
   expect(new URL(page.url()).search).toBe("");
 
   await page.goto("/?locale=en&cow=default&category=");
+  await expect(page.locator("#app-loader")).toBeHidden();
   await expect(page.locator("#locale")).toHaveValue("en");
   await expect(page.locator("#cow-style")).toHaveValue("default");
   expect(new URL(page.url()).search).toBe("");
 
   await page.goto("/?locale=pt&cow=tux&category=not-a-thing");
+  await expect(page.locator("#app-loader")).toBeHidden();
   await expect(page.locator("#locale")).toHaveValue("pt");
   await expect(page.locator("#cow-style")).toHaveValue("tux");
   await expect(page.locator("#category")).toHaveValue("");
@@ -555,6 +557,7 @@ test("fortune of the day is shared, restored, and left again for a random fortun
     "?daily=yes&fortune=love-4",
   ]) {
     await page.goto(search);
+    await expect(page.locator("#app-loader")).toBeHidden();
     await expect(page.locator("#more-options")).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator("#daily")).toHaveAttribute("aria-checked", "false");
     expect(fortuneRequests.at(-1)).not.toContain("daily=");

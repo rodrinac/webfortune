@@ -31,7 +31,7 @@ function browserEnv() {
 }
 
 export function measurementId(
-  value = import.meta.env?.VITE_GA_MEASUREMENT_ID,
+  value = (typeof process !== "undefined" && (process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || process.env.VITE_GA_MEASUREMENT_ID)) || "",
 ) {
   const id = String(value ?? "").trim();
   if (!id) return "";

@@ -29,6 +29,12 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  // Uncomment after creating the R2 bucket (`wrangler r2 bucket create webfortune-scenes`).
+  // While commented out, public `/scenes/index.json` returns an empty list and
+  // `/studio/*` write routes report 503 until the bucket is attached.
+  // "r2_buckets": [
+  //   { "binding": "SCENES", "bucket_name": "webfortune-scenes" }
+  // ],
   // Replaces the API Gateway throttle, but per client IP instead of global.
   // OG_RATE_LIMITER only counts /og.png cache misses (PNG rasterization).
   "ratelimits": [
@@ -44,7 +50,14 @@
     }
   ],
   "vars": {
-    "CORS_ALLOWED_ORIGINS": "https://webfortune.app,https://rodrinac.github.io"
+    "CORS_ALLOWED_ORIGINS": "https://webfortune.app,https://rodrinac.github.io",
+    // Staged rollout: keep corpus routes public while `/` still serves the
+    // terminal page. Once Cloudflare Access is configured (set
+    // CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD via Worker secrets/vars) and `/`
+    // cuts over to the animated page, flip LOCK_CORPUS_TO_STUDIO to "true" to
+    // lock down `/`, `/categories`, `/cows`, `/locales`, and `/og.png` to studio
+    // Access identities only.
+    "LOCK_CORPUS_TO_STUDIO": "false"
   },
   "observability": {
     "enabled": true
