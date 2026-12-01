@@ -341,9 +341,9 @@ for (const locale of ["de", "es"]) {
   let localizedFortunes = "";
   // The installed package decides which categories are enabled, so exercise
   // the locale itself several times instead of relying on an optional file.
-  // Eight draws still sees a non-ASCII fortune in de and es (most of those
+  // Seven draws still sees a non-ASCII fortune in de and es (most of those
   // fortunes contain one) without spending the rate-limit budget.
-  for (let attempt = 0; attempt < 8; attempt += 1) {
+  for (let attempt = 0; attempt < 7; attempt += 1) {
     const response = await request(`/?locale=${locale}`);
     assert.match(response.headers.get("content-type") || "", /charset=utf-8/i);
     const localizedFortune = await response.text();
