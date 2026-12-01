@@ -33,6 +33,7 @@ pub enum SceneRoute {
         date: String,
         frame: u8,
     },
+    StudioBeatsGenerate,
     StudioDraftsList,
     StudioDraftCreate,
     StudioDraftGet {
@@ -144,6 +145,21 @@ fn parse_public_route(method: &str, path: &str) -> SceneRoute {
 }
 
 fn parse_studio_route(method: &str, path: &str) -> SceneRoute {
+    if path == "/studio/beats" {
+        const ALLOW: &str = "POST, OPTIONS";
+        return match method {
+            "POST" => SceneRoute::StudioBeatsGenerate,
+            "OPTIONS" => SceneRoute::Options {
+                studio: true,
+                allow: ALLOW,
+            },
+            _ => SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: ALLOW,
+            },
+        };
+    }
+
     if path == "/studio/drafts" {
         const ALLOW: &str = "GET, POST, OPTIONS";
         return match method {
@@ -742,6 +758,17 @@ mod tests {
             Some(SceneRoute::MethodNotAllowed {
                 studio: false,
                 allow: "GET, HEAD, OPTIONS"
+            })
+        );
+        assert_eq!(
+            parse_route("POST", "/studio/beats"),
+            Some(SceneRoute::StudioBeatsGenerate)
+        );
+        assert_eq!(
+            parse_route("GET", "/studio/beats"),
+            Some(SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: "POST, OPTIONS"
             })
         );
 

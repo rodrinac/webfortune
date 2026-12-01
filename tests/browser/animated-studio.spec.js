@@ -321,3 +321,92 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
     date: "2026-12-01",
   });
 });
+
+test("private /studio/ auto-prefills beat sheet via Workers AI and regenerates on demand", async ({
+  page,
+}) => {
+  const beatRequests = [];
+
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^\/api/, "");
+
+    if (path === "/categories") return route.fulfill({ json: ["murphy"] });
+    if (path === "/cows") return route.fulfill({ json: ["default", "kangaroo"] });
+    if (path.startsWith("/cows/")) {
+      return route.fulfill({ contentType: "text/plain", body: "  (oo)\n" });
+    }
+    if (path === "/" || path === "") {
+      return route.fulfill({
+        contentType: "text/plain",
+        headers: { "x-fortune-id": "murphy-38" },
+        body: MURPHY_38_TEXT,
+      });
+    }
+    if (path === "/studio/drafts" && req.method() === "GET") {
+      return route.fulfill({ json: { drafts: [] } });
+    }
+    if (path === "/studio/beats" && req.method() === "POST") {
+      const body = req.postDataJSON();
+      beatRequests.push(body);
+      if (body.regenerate) {
+        return route.fulfill({
+          json: {
+            beats: [
+              "Cream cow revs a bright red off-road jeep at the pine trailhead.",
+              "Tires spray golden leaves and puddles along the ridge.",
+              "The jeep lurches nose-first into a wide muddy bog.",
+              "Cow holds a tiny toy shovel while a tow truck shrugs from afar.",
+            ],
+            alt: "Storybook cow stuck in a deep mud bog in an off-road jeep.",
+            shakeBeat: 4,
+          },
+        });
+      }
+      return route.fulfill({
+        json: {
+          beats: [
+            "Cream cow adjusts goggles inside a mustard 4x4 on a sunny trail.",
+            "Mud splashes across the fenders as the trail narrows.",
+            "The 4x4 sinks to its axles in slick mud.",
+            "Cow stares across a ravine at a stranded tow truck.",
+          ],
+          alt: "Cartoon cow in a yellow 4x4 stuck far from any tow truck.",
+          shakeBeat: 3,
+        },
+      });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+
+  await page.goto("/studio/");
+  await expect(page.locator("#studio-fortune-id")).toHaveText("murphy-38");
+  await expect(page.locator("#beat-1")).toHaveValue(
+    "Cream cow adjusts goggles inside a mustard 4x4 on a sunny trail.",
+  );
+  await expect(page.locator("#beat-4")).toHaveValue(
+    "Cow stares across a ravine at a stranded tow truck.",
+  );
+  await expect(page.locator("#alt-text")).toHaveValue(
+    "Cartoon cow in a yellow 4x4 stuck far from any tow truck.",
+  );
+  await expect(page.locator("#shake-beat")).toHaveValue("3");
+  expect(beatRequests[0]).toEqual({
+    locale: "en",
+    fortuneId: "murphy-38",
+    cow: "default",
+    think: false,
+    regenerate: false,
+  });
+
+  await page.locator("#prefill-beats-btn").click();
+  await expect(page.locator("#beat-1")).toHaveValue(
+    "Cream cow revs a bright red off-road jeep at the pine trailhead.",
+  );
+  await expect(page.locator("#alt-text")).toHaveValue(
+    "Storybook cow stuck in a deep mud bog in an off-road jeep.",
+  );
+  await expect(page.locator("#shake-beat")).toHaveValue("4");
+  expect(beatRequests.at(-1)?.regenerate).toBe(true);
+});
