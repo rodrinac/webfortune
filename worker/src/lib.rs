@@ -21,7 +21,10 @@ mod runtime {
 
     use crate::access::{self, wasm_verify};
     use crate::api::{self, Action, Manifest, OgImage, Reply};
-    use crate::beats::{self, BeatSheetResult, GenerateBeatsRequest, DEFAULT_BEATS_MODEL};
+    use crate::beats::{
+        self, BeatSheetApiResponse, BeatSheetResult, GenerateBeatsRequest, PrefillApiResponse,
+        PrefillRequest, ValidatedBeatsTarget, DEFAULT_BEATS_MODEL,
+    };
     use crate::scenes::{
         self, CreateDraftRequest, DraftMeta, PublishDraftRequest, SceneIndex, SceneRoute,
     };
@@ -308,6 +311,8 @@ mod runtime {
                 frame,
             } => public_frame_response(&locale, &date, frame, &today, request, env, method).await,
             SceneRoute::StudioBeatsGenerate => studio_beats_generate(request, env, method).await,
+            SceneRoute::StudioPrefill => studio_prefill(request, env, method, &today).await,
+            SceneRoute::StudioScenesIndex => studio_scenes_index(request, env, method).await,
             SceneRoute::StudioDraftsList => studio_drafts_list(request, env, method).await,
             SceneRoute::StudioDraftCreate => {
                 studio_draft_create(request, env, method, &today).await
@@ -549,6 +554,59 @@ mod runtime {
         })
     }
 
+    async fn generate_beats_for_target(
+        target: &ValidatedBeatsTarget,
+        fortune_body: &str,
+        request: &Request,
+        env: &Env,
+    ) -> std::result::Result<BeatSheetResult, Reply> {
+        let cache_key = target.cache_key();
+        if !target.regenerate {
+            if let Some(cached) = BEATS_CACHE.with_borrow(|cache| cache.get(&cache_key).cloned()) {
+                return Ok(cached);
+            }
+        }
+
+        let Ok(ai) = env.ai("AI") else {
+            return Err(scenes::studio_error(
+                503,
+                "Beat sheet generation is unavailable.",
+            ));
+        };
+
+        if !within_rate_limit(env, request, "BEATS_RATE_LIMITER").await {
+            return Err(scenes::studio_error(
+                429,
+                "Too many beat generation requests.",
+            ));
+        }
+
+        let model = env
+            .var("BEATS_MODEL")
+            .ok()
+            .map(|v| v.to_string().trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| DEFAULT_BEATS_MODEL.to_string());
+
+        let ai_request = beats::build_ai_request(target, fortune_body);
+        let envelope: Value = ai
+            .run(&model, &ai_request)
+            .await
+            .map_err(|_| scenes::studio_error(502, "Unable to generate a beat sheet right now."))?;
+
+        let generated = beats::parse_workers_ai_envelope(&envelope)
+            .map_err(|_| scenes::studio_error(502, "Unable to generate a beat sheet right now."))?;
+
+        BEATS_CACHE.with_borrow_mut(|cache| {
+            if cache.len() >= BEATS_CACHE_MAX_ENTRIES && !cache.contains_key(&cache_key) {
+                cache.clear();
+            }
+            cache.insert(cache_key, generated.clone());
+        });
+
+        Ok(generated)
+    }
+
     async fn studio_beats_generate(
         request: &mut Request,
         env: &Env,
@@ -612,65 +670,37 @@ mod runtime {
             );
         }
 
-        let cache_key = target.cache_key();
-        if !target.regenerate {
-            if let Some(cached) = BEATS_CACHE.with_borrow(|cache| cache.get(&cache_key).cloned()) {
-                return studio_text_response(
-                    scenes::json_reply(200, &cached, "no-store"),
-                    request,
-                    env,
-                    method,
-                    ALLOW,
-                );
-            }
-        }
-
-        let Ok(ai) = env.ai("AI") else {
-            return studio_text_response(
-                scenes::studio_error(503, "Beat sheet generation is unavailable."),
-                request,
-                env,
-                method,
-                ALLOW,
-            );
-        };
-
-        if !within_rate_limit(env, request, "BEATS_RATE_LIMITER").await {
-            return studio_text_response(
-                scenes::studio_error(429, "Too many beat generation requests."),
-                request,
-                env,
-                method,
-                ALLOW,
-            );
-        }
-
-        let model = env
-            .var("BEATS_MODEL")
-            .ok()
-            .map(|v| v.to_string().trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| DEFAULT_BEATS_MODEL.to_string());
-
-        let ai_request = beats::build_ai_request(&target, &fortune_body);
-        let envelope: Value = match ai.run(&model, &ai_request).await {
-            Ok(val) => val,
-            Err(_) => {
-                return studio_text_response(
-                    scenes::studio_error(502, "Unable to generate a beat sheet right now."),
-                    request,
-                    env,
-                    method,
-                    ALLOW,
-                );
-            }
-        };
-
-        let generated = match beats::parse_workers_ai_envelope(&envelope) {
+        let generated = match generate_beats_for_target(&target, &fortune_body, request, env).await
+        {
             Ok(res) => res,
+            Err(err_reply) => {
+                return studio_text_response(err_reply, request, env, method, ALLOW);
+            }
+        };
+
+        let response_body = BeatSheetApiResponse::from_result(&target, &fortune_body, generated);
+        studio_text_response(
+            scenes::json_reply(200, &response_body, "no-store"),
+            request,
+            env,
+            method,
+            ALLOW,
+        )
+    }
+
+    async fn studio_prefill(
+        request: &mut Request,
+        env: &Env,
+        method: &str,
+        today: &str,
+    ) -> Result<Response> {
+        const ALLOW: &str = "POST, OPTIONS";
+        let body = request.text().await.unwrap_or_default();
+        let req_payload: PrefillRequest = match serde_json::from_str(&body) {
+            Ok(p) => p,
             Err(_) => {
                 return studio_text_response(
-                    scenes::studio_error(502, "Unable to generate a beat sheet right now."),
+                    scenes::studio_error(400, "Invalid JSON prefill request body."),
                     request,
                     env,
                     method,
@@ -678,16 +708,93 @@ mod runtime {
                 );
             }
         };
+        let assets = env.assets("ASSETS")?;
+        let Some(corpus_manifest) = manifest(&assets).await else {
+            return studio_text_response(
+                scenes::studio_error(503, "Fortune corpus unavailable."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        };
+        let index: SceneIndex = match env.bucket("SCENES") {
+            Ok(bucket) => read_r2_json(&bucket, scenes::INDEX_KEY)
+                .await
+                .unwrap_or_default(),
+            Err(_) => SceneIndex::default(),
+        };
+        let selection =
+            match beats::select_prefill_candidate(&req_payload, &corpus_manifest, &index, today) {
+                Ok(sel) => sel,
+                Err(err) => {
+                    return studio_text_response(
+                        scenes::studio_error(err.status, err.message),
+                        request,
+                        env,
+                        method,
+                        ALLOW,
+                    );
+                }
+            };
+        let Some(fortune_body) = database(
+            &assets,
+            &selection.target.locale,
+            &selection.target.database,
+        )
+        .await
+        .and_then(|list| list.get(selection.target.index).cloned()) else {
+            return studio_text_response(
+                scenes::studio_error(503, "Failed to load fortune text."),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        };
+        if let Err(msg) = scenes::validate_fortune_eligibility(&fortune_body) {
+            return studio_text_response(
+                scenes::studio_error(422, msg),
+                request,
+                env,
+                method,
+                ALLOW,
+            );
+        }
 
-        BEATS_CACHE.with_borrow_mut(|cache| {
-            if cache.len() >= BEATS_CACHE_MAX_ENTRIES && !cache.contains_key(&cache_key) {
-                cache.clear();
-            }
-            cache.insert(cache_key, generated.clone());
-        });
+        let generated =
+            match generate_beats_for_target(&selection.target, &fortune_body, request, env).await {
+                Ok(res) => res,
+                Err(err_reply) => {
+                    return studio_text_response(err_reply, request, env, method, ALLOW);
+                }
+            };
 
+        let response_body =
+            PrefillApiResponse::from_selection(&selection, &fortune_body, generated);
         studio_text_response(
-            scenes::json_reply(200, &generated, "no-store"),
+            scenes::json_reply(200, &response_body, "no-store"),
+            request,
+            env,
+            method,
+            ALLOW,
+        )
+    }
+
+    async fn studio_scenes_index(request: &Request, env: &Env, method: &str) -> Result<Response> {
+        const ALLOW: &str = "GET, HEAD, OPTIONS";
+        let bucket = match require_bucket(env) {
+            Ok(b) => b,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, ALLOW);
+            }
+        };
+        let raw: SceneIndex = read_r2_json(&bucket, scenes::INDEX_KEY)
+            .await
+            .unwrap_or_default();
+        let unfiltered = scenes::unfiltered_studio_index(&raw);
+        studio_text_response(
+            scenes::json_reply(200, &unfiltered, "no-store"),
             request,
             env,
             method,
