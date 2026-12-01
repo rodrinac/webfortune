@@ -163,17 +163,37 @@ mod runtime {
         format!("draft-{date_compact}-{rand_a:08x}{rand_b:04x}")
     }
 
+    fn apply_studio_proxy_headers(
+        mut response: Response,
+        via_studio_proxy: bool,
+    ) -> Result<Response> {
+        if via_studio_proxy {
+            response.headers_mut().set("cache-control", "no-store")?;
+            response
+                .headers_mut()
+                .set("x-robots-tag", "noindex, nofollow")?;
+        }
+        Ok(response)
+    }
+
     #[event(fetch)]
     async fn fetch(mut request: Request, env: Env, _context: Context) -> Result<Response> {
         let url = request.url()?;
-        // webfortune.app rewrites permalink HTML. Every other site request is
-        // fetched from the origin unchanged.
-        if preview::is_pages_host(url.host_str().unwrap_or("")) {
-            return proxy_site(request, url, &env).await;
-        }
+        // webfortune.app serves same-origin `/studio/api/*` directly through
+        // the Worker API (behind Cloudflare Access) so the private studio never
+        // needs cross-origin cookies or CORS preflights. Every other site path
+        // goes through `proxy_site` to GitHub Pages.
+        let (path, via_studio_proxy) = if preview::is_pages_host(url.host_str().unwrap_or("")) {
+            if let Some(inner_path) = preview::strip_studio_api_prefix(url.path()) {
+                (inner_path, true)
+            } else {
+                return proxy_site(request, url, &env).await;
+            }
+        } else {
+            (url.path().to_string(), false)
+        };
 
         let method = request.method().to_string();
-        let path = url.path().to_string();
 
         // Handle scene/studio OPTIONS preflight before auth and rate limits.
         if let Some(SceneRoute::Options { studio, allow }) = scenes::parse_route(&method, &path) {
@@ -182,21 +202,25 @@ mod runtime {
                 headers: vec![("allow", allow.to_string())],
                 body: String::new(),
             };
-            return if studio {
-                studio_text_response(reply, &request, &env, &method, allow)
+            let response = if studio || via_studio_proxy {
+                studio_text_response(reply, &request, &env, &method, allow)?
             } else {
-                text_response(reply, &request, &env, &method)
+                text_response(reply, &request, &env, &method)?
             };
+            return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
-        // Enforce Cloudflare Access on /studio/* (always) and on corpus routes
+        // Enforce Cloudflare Access on /studio/* (always), on every
+        // webfortune.app/studio/api/* request (always), and on corpus routes
         // when LOCK_CORPUS_TO_STUDIO=true.
         let access_config = wasm_verify::config_from_env(&env);
         if method != "OPTIONS"
-            && access::requires_access(&path, access_config.lock_corpus_to_studio)
+            && (via_studio_proxy
+                || access::requires_access(&path, access_config.lock_corpus_to_studio))
         {
             if let Err(err) = wasm_verify::verify_request(&request, &access_config).await {
-                let is_studio = path == "/studio" || path.starts_with("/studio/");
+                let is_studio =
+                    via_studio_proxy || path == "/studio" || path.starts_with("/studio/");
                 return if is_studio {
                     studio_text_response(
                         scenes::studio_error(err.status(), err.message().trim()),
@@ -217,17 +241,19 @@ mod runtime {
         }
 
         if method != "OPTIONS" && !within_rate_limit(&env, &request, "RATE_LIMITER").await {
-            return text_response(
+            let response = text_response(
                 api::text(429, "Too many requests.\n"),
                 &request,
                 &env,
                 &method,
-            );
+            )?;
+            return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
         // Dispatch /scenes/* and /studio/* routes.
         if let Some(scene_route) = scenes::parse_route(&method, &path) {
-            return handle_scene_route(scene_route, &mut request, &env, &method).await;
+            let response = handle_scene_route(scene_route, &mut request, &env, &method).await?;
+            return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
         let assets = env.assets("ASSETS")?;
@@ -236,16 +262,17 @@ mod runtime {
                 let today = utc_calendar_date();
                 // A daily request draws from the UTC date inside `handle_at`.
                 // `Math.random` would make two calls on the same day disagree.
-                let random = if api::requests_daily_fortune(url.path(), url.query()) {
+                let random = if api::requests_daily_fortune(&path, url.query()) {
                     0.0
                 } else {
                     js_sys::Math::random()
                 };
-                let action =
-                    api::handle_at(&method, url.path(), url.query(), &manifest, random, &today);
+                let action = api::handle_at(&method, &path, url.query(), &manifest, random, &today);
                 match action {
                     Action::OgImage(image) => {
-                        return og_png_response(image, &assets, &request, &env, &method).await;
+                        let response =
+                            og_png_response(image, &assets, &request, &env, &method).await?;
+                        return apply_studio_proxy_headers(response, via_studio_proxy);
                     }
                     other => resolve(&assets, other).await,
                 }
@@ -253,7 +280,8 @@ mod runtime {
             None => api::text(503, "Fortune service unavailable.\n"),
         };
 
-        text_response(reply, &request, &env, &method)
+        let response = text_response(reply, &request, &env, &method)?;
+        apply_studio_proxy_headers(response, via_studio_proxy)
     }
 
     async fn handle_scene_route(

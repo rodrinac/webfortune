@@ -16,12 +16,18 @@ import {
   STYLE_BIBLE,
   commandForScene,
   pickCaptionLayout,
+  resolveStudioApiBase,
   utcToday,
   utf8ByteLength,
 } from "../animated-data.js";
 import { ScenePlayer, loadFrameDrawables } from "../scene-player.js";
 
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(/\/$/, "");
+const CONFIGURED_API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(/\/$/, "");
+
+function getStudioApiBase() {
+  const hostname = typeof window !== "undefined" ? window.location.hostname : "";
+  return resolveStudioApiBase(CONFIGURED_API_BASE, hostname);
+}
 
 interface DraftMeta {
   jobId: string;
@@ -42,8 +48,9 @@ interface DraftMeta {
 }
 
 async function studioFetch(path: string, options: RequestInit = {}) {
-  return fetch(`${API_BASE}${path}`, {
-    credentials: "include",
+  const base = getStudioApiBase();
+  return fetch(`${base}${path}`, {
+    credentials: base.startsWith("/") ? "same-origin" : "include",
     ...options,
   });
 }
@@ -80,10 +87,14 @@ export default function StudioApp() {
   const selectedDraft = drafts.find((d) => d.jobId === selectedDraftId) || null;
 
   const loadCategories = useCallback(async (loc: string) => {
-    const resp = await studioFetch(`/categories?locale=${encodeURIComponent(loc)}`);
-    if (!resp.ok) return;
-    const list: string[] = await resp.json();
-    setCategories(list);
+    try {
+      const resp = await studioFetch(`/categories?locale=${encodeURIComponent(loc)}`);
+      if (!resp.ok) return;
+      const list: string[] = await resp.json();
+      setCategories(list);
+    } catch {
+      setCategories([]);
+    }
   }, []);
 
   const loadCowArt = useCallback(async (cowName: string, think: boolean) => {
@@ -92,9 +103,13 @@ export default function StudioApp() {
       return;
     }
     const query = think ? "?think=true" : "";
-    const resp = await studioFetch(`/cows/${encodeURIComponent(cowName)}${query}`);
-    if (resp.ok) {
-      setCowArt(await resp.text());
+    try {
+      const resp = await studioFetch(`/cows/${encodeURIComponent(cowName)}${query}`);
+      if (resp.ok) {
+        setCowArt(await resp.text());
+      }
+    } catch {
+      // Keep the previous cow artwork if the fetch fails transiently.
     }
   }, []);
 
@@ -103,14 +118,19 @@ export default function StudioApp() {
     params.set("locale", loc);
     if (cat) params.set("category", cat);
     if (len) params.set("length", len);
-    const resp = await studioFetch(`/?${params.toString()}`);
-    if (!resp.ok) {
-      setFortune(`Failed to load fortune (${resp.status}).`);
+    try {
+      const resp = await studioFetch(`/?${params.toString()}`);
+      if (!resp.ok) {
+        setFortune(`Failed to load fortune (${resp.status}).`);
+        setFortuneId("");
+        return;
+      }
+      setFortune((await resp.text()).trimEnd());
+      setFortuneId(resp.headers.get("x-fortune-id") || "");
+    } catch {
+      setFortune("Could not reach fortune API.");
       setFortuneId("");
-      return;
     }
-    setFortune((await resp.text()).trimEnd());
-    setFortuneId(resp.headers.get("x-fortune-id") || "");
   }, []);
 
   const loadDrafts = useCallback(async (selectJobId?: string | null) => {
@@ -148,10 +168,14 @@ export default function StudioApp() {
       await Promise.all([
         loadCategories("en"),
         (async () => {
-          const resp = await studioFetch("/cows");
-          if (resp.ok) {
-            const list: string[] = await resp.json();
-            setCows(list);
+          try {
+            const resp = await studioFetch("/cows");
+            if (resp.ok) {
+              const list: string[] = await resp.json();
+              setCows(list);
+            }
+          } catch {
+            // Keep the default cow list if the fetch fails transiently.
           }
         })(),
       ]);
@@ -187,12 +211,15 @@ export default function StudioApp() {
         );
         return;
       }
+      const base = getStudioApiBase();
       const urls = uploaded.map(
         (n) =>
-          `${API_BASE}/studio/drafts/${encodeURIComponent(selectedDraft.jobId)}/frame/${n}?t=${Date.now()}`,
+          `${base}/studio/drafts/${encodeURIComponent(selectedDraft.jobId)}/frame/${n}?t=${Date.now()}`,
       );
       try {
-        const drawables = await loadFrameDrawables(urls, { credentials: "include" });
+        const drawables = await loadFrameDrawables(urls, {
+          credentials: base.startsWith("/") ? "same-origin" : "include",
+        });
         if (cancelled) {
           for (const d of drawables) d.dispose();
           return;

@@ -15,6 +15,7 @@ import {
   isShortFortuneEligible,
   pickCaptionLayout,
   readAnimatedParams,
+  resolveStudioApiBase,
   selectActiveScene,
   utf8ByteLength,
   wrapCaptionLines,
@@ -182,6 +183,26 @@ test("animated query params round-trip cleanly and reject invalid values", () =>
     category: "",
     fortune: "",
   });
+});
+
+test("resolveStudioApiBase uses same-origin /studio/api on production hosts", () => {
+  assert.equal(
+    resolveStudioApiBase("https://api.webfortune.app", "webfortune.app"),
+    "/studio/api",
+  );
+  assert.equal(
+    resolveStudioApiBase("https://api.webfortune.app", "www.webfortune.app"),
+    "/studio/api",
+  );
+  assert.equal(
+    resolveStudioApiBase("/api", "127.0.0.1"),
+    "/api",
+  );
+  assert.equal(
+    resolveStudioApiBase("https://api.webfortune.app/", "localhost"),
+    "https://api.webfortune.app",
+  );
+  assert.equal(resolveStudioApiBase("", ""), "/api");
 });
 
 test("production build omits Google Analytics from private /studio/ while keeping it on /animated/", () => {
