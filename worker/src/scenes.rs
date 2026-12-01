@@ -34,6 +34,8 @@ pub enum SceneRoute {
         frame: u8,
     },
     StudioBeatsGenerate,
+    StudioPrefill,
+    StudioScenesIndex,
     StudioDraftsList,
     StudioDraftCreate,
     StudioDraftGet {
@@ -149,6 +151,36 @@ fn parse_studio_route(method: &str, path: &str) -> SceneRoute {
         const ALLOW: &str = "POST, OPTIONS";
         return match method {
             "POST" => SceneRoute::StudioBeatsGenerate,
+            "OPTIONS" => SceneRoute::Options {
+                studio: true,
+                allow: ALLOW,
+            },
+            _ => SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: ALLOW,
+            },
+        };
+    }
+
+    if path == "/studio/prefill" {
+        const ALLOW: &str = "POST, OPTIONS";
+        return match method {
+            "POST" => SceneRoute::StudioPrefill,
+            "OPTIONS" => SceneRoute::Options {
+                studio: true,
+                allow: ALLOW,
+            },
+            _ => SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: ALLOW,
+            },
+        };
+    }
+
+    if path == "/studio/scenes/index.json" {
+        const ALLOW: &str = "GET, HEAD, OPTIONS";
+        return match method {
+            "GET" | "HEAD" => SceneRoute::StudioScenesIndex,
             "OPTIONS" => SceneRoute::Options {
                 studio: true,
                 allow: ALLOW,
@@ -552,6 +584,18 @@ pub fn filter_public_index(index: &SceneIndex, today_utc: &str) -> SceneIndex {
     }
 }
 
+/// Return the complete, unfiltered scene index (including future-scheduled
+/// dates) sorted newest date first, then locale ascending for private studio
+/// automation and idempotency checks.
+pub fn unfiltered_studio_index(index: &SceneIndex) -> SceneIndex {
+    let mut scenes = index.scenes.clone();
+    sort_entries(&mut scenes);
+    SceneIndex {
+        version: INDEX_VERSION,
+        scenes,
+    }
+}
+
 /// Insert or replace an entry for `(locale, date)` in the canonical index.
 pub fn upsert_index_entry(index: &mut SceneIndex, entry: SceneIndexEntry) {
     index.version = INDEX_VERSION;
@@ -771,6 +815,32 @@ mod tests {
                 allow: "POST, OPTIONS"
             })
         );
+        assert_eq!(
+            parse_route("POST", "/studio/prefill"),
+            Some(SceneRoute::StudioPrefill)
+        );
+        assert_eq!(
+            parse_route("GET", "/studio/prefill"),
+            Some(SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: "POST, OPTIONS"
+            })
+        );
+        assert_eq!(
+            parse_route("GET", "/studio/scenes/index.json"),
+            Some(SceneRoute::StudioScenesIndex)
+        );
+        assert_eq!(
+            parse_route("HEAD", "/studio/scenes/index.json"),
+            Some(SceneRoute::StudioScenesIndex)
+        );
+        assert_eq!(
+            parse_route("POST", "/studio/scenes/index.json"),
+            Some(SceneRoute::MethodNotAllowed {
+                studio: true,
+                allow: "GET, HEAD, OPTIONS"
+            })
+        );
 
         assert_eq!(
             parse_route("POST", "/studio/drafts"),
@@ -849,6 +919,11 @@ mod tests {
         let public = filter_public_index(&index, "2026-12-01");
         assert_eq!(public.scenes.len(), 1);
         assert_eq!(public.scenes[0].fortune_id, "murphy-38");
+
+        let studio = unfiltered_studio_index(&index);
+        assert_eq!(studio.scenes.len(), 2);
+        assert_eq!(studio.scenes[0].date, "2026-12-05");
+        assert_eq!(studio.scenes[1].date, "2026-12-01");
     }
 
     #[test]

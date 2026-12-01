@@ -5,11 +5,15 @@
 //! host `cargo test` verifies every invariant without the Workers runtime.
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::api::{self, Manifest};
-use crate::scenes::{FRAME_COUNT, MAX_ALT_BYTES, MAX_BEAT_BYTES};
+use crate::scenes::{
+    is_valid_iso_date, SceneIndex, FRAME_COUNT, MAX_ALT_BYTES, MAX_BEAT_BYTES, STYLE_VERSION,
+};
 
 pub const DEFAULT_BEATS_MODEL: &str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
@@ -18,6 +22,25 @@ const BEATS_DEFAULT_TEMPERATURE: f32 = 0.7;
 const BEATS_REGENERATE_TEMPERATURE: f32 = 0.85;
 
 pub const STYLE_BIBLE: &str = "Warm painterly cartoon storybook illustration, rich saturated colors, soft cinematic light, slight film grain, portrait 9:16 composition. Absolutely no text, letters, numerals, watermarks, logos, signatures, or speech bubbles.";
+
+pub const CURATED_COWS: &[&str] = &[
+    "default",
+    "bud-frogs",
+    "bunny",
+    "dragon",
+    "duck",
+    "elephant",
+    "fox",
+    "gnu",
+    "kangaroo",
+    "koala",
+    "moose",
+    "pony",
+    "sheep",
+    "stegosaurus",
+    "turkey",
+    "turtle",
+];
 
 pub fn character_card(cow: &str) -> String {
     let curated = match cow {
@@ -111,6 +134,252 @@ pub fn validate_generate_beats_request(
         think: req.think,
         regenerate: req.regenerate,
     })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PrefillRequest {
+    pub locale: String,
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub cow: Option<String>,
+    #[serde(default)]
+    pub think: bool,
+    #[serde(default, rename = "excludeFortuneIds")]
+    pub exclude_fortune_ids: Vec<String>,
+    #[serde(default)]
+    pub regenerate: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefillError {
+    pub status: u16,
+    pub message: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefillSelection {
+    pub target: ValidatedBeatsTarget,
+    pub date: String,
+    pub already_published: bool,
+}
+
+fn fnv1a_hash(input: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Deterministically choose an eligible (`<= 160` UTF-8 bytes) non-duplicate
+/// short fortune and a curated character-card cow for `(locale, date)` so
+/// automated studio jobs can prefill everything in a single request.
+pub fn select_prefill_candidate(
+    req: &PrefillRequest,
+    manifest: &Manifest,
+    index: &SceneIndex,
+    today_utc: &str,
+) -> std::result::Result<PrefillSelection, PrefillError> {
+    let Some(locale) = manifest.locales.iter().find(|l| l.id == req.locale) else {
+        return Err(PrefillError {
+            status: 400,
+            message: "Unknown locale.",
+        });
+    };
+
+    let date = match req.date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => {
+            if !is_valid_iso_date(custom) {
+                return Err(PrefillError {
+                    status: 400,
+                    message: "Invalid date (expected YYYY-MM-DD).",
+                });
+            }
+            custom.to_string()
+        }
+        None => today_utc.to_string(),
+    };
+
+    let cow = match req.cow.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => {
+            if !manifest.cows.iter().any(|c| c == explicit) {
+                return Err(PrefillError {
+                    status: 400,
+                    message: "Unknown cow.",
+                });
+            }
+            explicit.to_string()
+        }
+        None => {
+            let curated: Vec<&str> = CURATED_COWS
+                .iter()
+                .copied()
+                .filter(|name| manifest.cows.iter().any(|c| c == name))
+                .collect();
+            let pool: Vec<&str> = if curated.is_empty() {
+                manifest.cows.iter().map(String::as_str).collect()
+            } else {
+                curated
+            };
+            if pool.is_empty() {
+                return Err(PrefillError {
+                    status: 503,
+                    message: "No cow artwork available.",
+                });
+            }
+            let pick = (fnv1a_hash(&format!("{}:{}:cow", locale.id, date)) as usize) % pool.len();
+            pool[pick].to_string()
+        }
+    };
+
+    let already_published = index
+        .scenes
+        .iter()
+        .any(|entry| entry.locale == locale.id && entry.date == date);
+
+    let mut excluded: HashSet<String> = index
+        .scenes
+        .iter()
+        .filter(|entry| entry.locale == locale.id)
+        .map(|entry| entry.fortune_id.clone())
+        .collect();
+    for extra in &req.exclude_fortune_ids {
+        let trimmed = extra.trim();
+        if !trimmed.is_empty() {
+            excluded.insert(trimmed.to_string());
+        }
+    }
+
+    let mut candidates: Vec<(&str, usize)> = Vec::new();
+    if !locale.short.is_empty() {
+        for (db, indexes) in &locale.short {
+            let count = locale.databases.get(db).copied().unwrap_or(0);
+            for &idx in indexes {
+                let idx = idx as usize;
+                if idx < count && !excluded.contains(&format!("{db}-{idx}")) {
+                    candidates.push((db.as_str(), idx));
+                }
+            }
+        }
+    } else {
+        for (db, &count) in &locale.databases {
+            for idx in 0..count {
+                if !excluded.contains(&format!("{db}-{idx}")) {
+                    candidates.push((db.as_str(), idx));
+                }
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        return Err(PrefillError {
+            status: 409,
+            message: "No unused short fortunes remain for this locale.",
+        });
+    }
+
+    let pick = (fnv1a_hash(&format!("{}:{}", locale.id, date)) as usize) % candidates.len();
+    let (database, idx) = candidates[pick];
+
+    Ok(PrefillSelection {
+        target: ValidatedBeatsTarget {
+            locale: locale.id.clone(),
+            database: database.to_string(),
+            index: idx,
+            fortune_id: format!("{database}-{idx}"),
+            cow,
+            think: req.think,
+            regenerate: req.regenerate,
+        },
+        date,
+        already_published,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BeatSheetApiResponse {
+    pub beats: Vec<String>,
+    pub alt: String,
+    #[serde(rename = "shakeBeat")]
+    pub shake_beat: Option<u8>,
+    #[serde(rename = "styleVersion")]
+    pub style_version: &'static str,
+    #[serde(rename = "styleBible")]
+    pub style_bible: &'static str,
+    #[serde(rename = "characterCard")]
+    pub character_card: String,
+    pub fortune: String,
+    pub category: String,
+}
+
+impl BeatSheetApiResponse {
+    pub fn from_result(
+        target: &ValidatedBeatsTarget,
+        fortune: &str,
+        result: BeatSheetResult,
+    ) -> Self {
+        Self {
+            beats: result.beats,
+            alt: result.alt,
+            shake_beat: result.shake_beat,
+            style_version: STYLE_VERSION,
+            style_bible: STYLE_BIBLE,
+            character_card: character_card(&target.cow),
+            fortune: fortune.trim().to_string(),
+            category: target.database.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PrefillApiResponse {
+    pub locale: String,
+    pub date: String,
+    #[serde(rename = "alreadyPublished")]
+    pub already_published: bool,
+    #[serde(rename = "fortuneId")]
+    pub fortune_id: String,
+    pub category: String,
+    pub fortune: String,
+    pub cow: String,
+    pub think: bool,
+    #[serde(rename = "styleVersion")]
+    pub style_version: &'static str,
+    #[serde(rename = "styleBible")]
+    pub style_bible: &'static str,
+    #[serde(rename = "characterCard")]
+    pub character_card: String,
+    pub beats: Vec<String>,
+    pub alt: String,
+    #[serde(rename = "shakeBeat")]
+    pub shake_beat: Option<u8>,
+}
+
+impl PrefillApiResponse {
+    pub fn from_selection(
+        selection: &PrefillSelection,
+        fortune: &str,
+        result: BeatSheetResult,
+    ) -> Self {
+        Self {
+            locale: selection.target.locale.clone(),
+            date: selection.date.clone(),
+            already_published: selection.already_published,
+            fortune_id: selection.target.fortune_id.clone(),
+            category: selection.target.database.clone(),
+            fortune: fortune.trim().to_string(),
+            cow: selection.target.cow.clone(),
+            think: selection.target.think,
+            style_version: STYLE_VERSION,
+            style_bible: STYLE_BIBLE,
+            character_card: character_card(&selection.target.cow),
+            beats: result.beats,
+            alt: result.alt,
+            shake_beat: result.shake_beat,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -535,5 +804,139 @@ mod tests {
         assert!(parse_beats_output(&json!({ "beats": ["only", "two"], "alt": "x" })).is_err());
         assert!(parse_beats_output(&json!({ "beats": ["a", "", "c", "d"], "alt": "x" })).is_err());
         assert!(parse_beats_output(&json!({ "beats": ["a", "b", "c", "d"], "alt": "" })).is_err());
+    }
+
+    #[test]
+    fn select_prefill_candidate_picks_curated_cow_and_skips_published_and_excluded() {
+        let manifest: Manifest = serde_json::from_str(
+            r#"{
+              "locales": [
+                {
+                  "id": "de",
+                  "name": "Deutsch",
+                  "categories": ["murphy"],
+                  "databases": { "murphy": 5 },
+                  "short": { "murphy": [1, 2, 4] }
+                }
+              ],
+              "cows": ["default", "kangaroo", "tux"]
+            }"#,
+        )
+        .unwrap();
+
+        let index: SceneIndex = serde_json::from_str(
+            r#"{
+              "version": 1,
+              "scenes": [
+                {
+                  "date": "2026-12-01",
+                  "locale": "de",
+                  "fortuneId": "murphy-1",
+                  "category": "murphy",
+                  "cow": "default",
+                  "think": false,
+                  "styleVersion": "v1",
+                  "assetPrefix": "scenes/v1/de/2026-12-01",
+                  "alt": "Test scene"
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        // Only murphy-2 and murphy-4 remain unused; excluding murphy-4 forces murphy-2.
+        let picked = select_prefill_candidate(
+            &PrefillRequest {
+                locale: "de".to_string(),
+                date: Some("2026-12-02".to_string()),
+                cow: None,
+                think: false,
+                exclude_fortune_ids: vec!["murphy-4".to_string()],
+                regenerate: false,
+            },
+            &manifest,
+            &index,
+            "2026-12-01",
+        )
+        .unwrap();
+        assert_eq!(picked.date, "2026-12-02");
+        assert!(!picked.already_published);
+        assert_eq!(picked.target.fortune_id, "murphy-2");
+        // Uncurated "tux" must never be auto-selected when curated cows exist.
+        assert!(picked.target.cow == "default" || picked.target.cow == "kangaroo");
+
+        // Same date as an existing scene marks already_published=true.
+        let same_day = select_prefill_candidate(
+            &PrefillRequest {
+                locale: "de".to_string(),
+                date: Some("2026-12-01".to_string()),
+                cow: Some("tux".to_string()),
+                think: true,
+                exclude_fortune_ids: vec![],
+                regenerate: false,
+            },
+            &manifest,
+            &index,
+            "2026-12-01",
+        )
+        .unwrap();
+        assert!(same_day.already_published);
+        assert_eq!(same_day.target.cow, "tux");
+        assert_ne!(same_day.target.fortune_id, "murphy-1");
+
+        // Exhausting all eligible short fortunes returns 409.
+        let exhausted = select_prefill_candidate(
+            &PrefillRequest {
+                locale: "de".to_string(),
+                date: None,
+                cow: None,
+                think: false,
+                exclude_fortune_ids: vec!["murphy-2".to_string(), "murphy-4".to_string()],
+                regenerate: false,
+            },
+            &manifest,
+            &index,
+            "2026-12-02",
+        )
+        .unwrap_err();
+        assert_eq!(exhausted.status, 409);
+
+        // Invalid date returns 400.
+        let bad_date = select_prefill_candidate(
+            &PrefillRequest {
+                locale: "de".to_string(),
+                date: Some("2026-02-30".to_string()),
+                cow: None,
+                think: false,
+                exclude_fortune_ids: vec![],
+                regenerate: false,
+            },
+            &manifest,
+            &index,
+            "2026-12-02",
+        )
+        .unwrap_err();
+        assert_eq!(bad_date.status, 400);
+
+        // API response wrappers include styleBible, characterCard, fortune, and category.
+        let sample_result = BeatSheetResult {
+            beats: vec!["A".into(), "B".into(), "C".into(), "D".into()],
+            alt: "Alt".into(),
+            shake_beat: Some(3),
+        };
+        let prefill_resp = PrefillApiResponse::from_selection(
+            &picked,
+            "  Short fortune.\n",
+            sample_result.clone(),
+        );
+        assert_eq!(prefill_resp.style_bible, STYLE_BIBLE);
+        assert_eq!(prefill_resp.fortune, "Short fortune.");
+        assert_eq!(prefill_resp.category, "murphy");
+        assert!(!prefill_resp.character_card.is_empty());
+
+        let beats_resp =
+            BeatSheetApiResponse::from_result(&picked.target, "  Short fortune.\n", sample_result);
+        assert_eq!(beats_resp.style_bible, STYLE_BIBLE);
+        assert_eq!(beats_resp.category, "murphy");
     }
 }
