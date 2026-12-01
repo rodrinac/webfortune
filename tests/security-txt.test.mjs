@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { preview } from "vite";
+import { startPreviewServer } from "../scripts/preview-server.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ADVISORY_URL =
@@ -173,13 +173,11 @@ test("SECURITY.md documents scope, supported version, private reporting, and exp
 test("the production build ships /.well-known/security.txt and serves it as 200 text/plain", async () => {
   const outDir = join(root, "build/security-txt-dist");
   execFileSync(
-    "npx",
+    process.execPath,
     [
-      "vite",
-      "build",
+      "scripts/build-web.mjs",
       "--outDir",
-      join("..", "build/security-txt-dist"),
-      "--emptyOutDir",
+      "build/security-txt-dist",
     ],
     {
       cwd: root,
@@ -202,16 +200,9 @@ test("the production build ships /.well-known/security.txt and serves it as 200 
   assert.deepEqual(fields.get("canonical"), [CANONICAL_URL]);
   assert.deepEqual(fields.get("preferred-languages"), ["en"]);
 
-  const server = await preview({
-    logLevel: "silent",
-    build: { outDir },
-    preview: { host: "127.0.0.1", port: 0, strictPort: false },
-  });
+  const server = await startPreviewServer({ outDir, host: "127.0.0.1", port: 0 });
   try {
-    const address = server.httpServer.address();
-    const response = await fetch(
-      `http://127.0.0.1:${address.port}/.well-known/security.txt`,
-    );
+    const response = await fetch(`${server.url}/.well-known/security.txt`);
     assert.equal(response.status, 200);
     assert.match(
       response.headers.get("content-type") ?? "",
@@ -221,6 +212,6 @@ test("the production build ships /.well-known/security.txt and serves it as 200 
     assert.equal(body, source);
     parseAndValidateSecurityTxt(body);
   } finally {
-    await new Promise((resolve) => server.httpServer.close(resolve));
+    await server.close();
   }
 });

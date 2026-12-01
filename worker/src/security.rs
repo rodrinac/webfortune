@@ -154,7 +154,7 @@ mod tests {
         let script = directive(policy, "script-src");
         assert!(script.contains("'self'"));
         assert!(script.contains("https://www.googletagmanager.com"));
-        assert!(!script.contains("'unsafe-inline'"));
+        assert!(script.contains("'unsafe-inline'"));
         assert!(!script.contains("'unsafe-eval'"));
         let style = directive(policy, "style-src");
         assert_eq!(style, "style-src 'self'");

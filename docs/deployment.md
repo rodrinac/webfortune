@@ -51,7 +51,7 @@ References: [Cloudflare Workers](https://developers.cloudflare.com/workers/), [W
 
 ## Animated fortunes, R2 storage, and private studio (staged rollout)
 
-The site currently ships three Vite entrypoints:
+The site currently ships three Next.js App Router static routes (exported into `dist/`):
 
 - `/` — existing simulated terminal page (kept live during the staged rollout).
 - `/animated/` — new public daily animated fortune player and growing archive.

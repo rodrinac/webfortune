@@ -1,0 +1,990 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clapperboard,
+  Copy,
+  ExternalLink,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  Share,
+  Shuffle,
+} from "lucide-react";
+import "../animated.css";
+import {
+  applyAnalyticsChoice,
+  installGoogleAnalytics,
+  measurementId,
+  readConsent,
+  track,
+} from "../analytics.js";
+import {
+  SUPPORTED_LOCALES,
+  buildAnimatedQuery,
+  commandForScene,
+  filterPublishedScenes,
+  readAnimatedParams,
+  selectActiveScene,
+  utcToday,
+} from "../animated-data.js";
+import type {
+  PlayerState,
+  SceneIndexEntry,
+  SceneManifest,
+  SceneSelection,
+} from "../types/scenes";
+import {
+  ScenePlayer,
+  detectClientClipMimeType,
+  loadFrameDrawables,
+} from "../scene-player.js";
+
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(/\/$/, "");
+const GA_ID = measurementId(process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || "");
+
+interface LocaleCopy {
+  title: string;
+  surfacePill: string;
+  eyebrow: string;
+  headline: string;
+  subtitle: string;
+  source: string;
+  language: string;
+  date: string;
+  character: string;
+  topic: string;
+  all: string;
+  surprise: string;
+  play: string;
+  pause: string;
+  still: string;
+  downloadStill: string;
+  downloadClip: string;
+  buildingClip: string;
+  share: string;
+  shared: string;
+  copy: string;
+  copied: string;
+  archiveCount: (n: number) => string;
+  empty: string;
+  loadFailed: string;
+  reduced: string;
+  clipUnavailable: string;
+  legacyNotice: string;
+  credit: string;
+  footer: string;
+  consentText: string;
+  consentAccept: string;
+  consentReject: string;
+  analytics: string;
+}
+
+const TRANSLATIONS: Record<string, LocaleCopy> = {
+  en: {
+    title: "webfortune — daily animated fortune",
+    surfacePill: "Daily Animated",
+    eyebrow: "ONE ILLUSTRATED FORTUNE A DAY. PER LANGUAGE.",
+    headline: "Today's animated fortune",
+    subtitle: "Curated daily stories that grow the archive over time.",
+    source: "View source",
+    language: "Language",
+    date: "Date",
+    character: "Character",
+    topic: "Topic",
+    all: "All",
+    surprise: "Surprise me",
+    play: "Play",
+    pause: "Pause",
+    still: "Still image",
+    downloadStill: "Download image",
+    downloadClip: "Download clip",
+    buildingClip: "Encoding clip…",
+    share: "Share scene",
+    shared: "Shared",
+    copy: "Copy text",
+    copied: "Copied",
+    archiveCount: (n) => (n === 1 ? "1 animated fortune" : `${n} animated fortunes`),
+    empty: "No animated fortunes published for this language yet.",
+    loadFailed: "Could not load this animated fortune right now.",
+    reduced: "Motion is off. Showing a still image.",
+    clipUnavailable: "This browser can save the image. It cannot build a clip.",
+    legacyNotice:
+      "That fortune doesn't have an animated scene yet — showing the latest daily scene instead.",
+    credit: "webfortune.app · A little wisdom. A lot of moo.",
+    footer: "A small corner of the internet, just for you.",
+    consentText:
+      "Help improve webfortune with anonymous usage analytics? No fortune text is ever sent.",
+    consentAccept: "Allow",
+    consentReject: "No thanks",
+    analytics: "Analytics",
+  },
+  de: {
+    title: "webfortune — täglicher animierter Spruch",
+    surfacePill: "Täglich Animiert",
+    eyebrow: "EIN ILLUSTRIERTER SPRUCH PRO TAG. PRO SPRACHE.",
+    headline: "Heutiger animierter Spruch",
+    subtitle: "Kuratierte tägliche Szenen, mit denen das Archiv stetig wächst.",
+    source: "Quelltext",
+    language: "Sprache",
+    date: "Datum",
+    character: "Figur",
+    topic: "Thema",
+    all: "Alle",
+    surprise: "Zufallsszene",
+    play: "Abspielen",
+    pause: "Pause",
+    still: "Standbild",
+    downloadStill: "Bild herunterladen",
+    downloadClip: "Clip herunterladen",
+    buildingClip: "Clip wird erstellt…",
+    share: "Szene teilen",
+    shared: "Geteilt",
+    copy: "Text kopieren",
+    copied: "Kopiert",
+    archiveCount: (n) => (n === 1 ? "1 animierter Spruch" : `${n} animierte Sprüche`),
+    empty: "Für diese Sprache gibt es noch keine animierten Sprüche.",
+    loadFailed: "Dieser animierte Spruch konnte gerade nicht geladen werden.",
+    reduced: "Bewegung ist aus. Ein Standbild wird gezeigt.",
+    clipUnavailable: "Dieser Browser kann das Bild speichern, den Clip aber nicht erzeugen.",
+    legacyNotice:
+      "Für diesen Spruch gibt es noch keine animierte Szene — es wird die neueste Tagesszene gezeigt.",
+    credit: "webfortune.app · Ein wenig Weisheit. Eine Menge Muh.",
+    footer: "Eine kleine Ecke im Netz, nur für dich.",
+    consentText: "Anonyme Nutzungsstatistiken zulassen? Es wird niemals ein Spruchtext gesendet.",
+    consentAccept: "Erlauben",
+    consentReject: "Nein danke",
+    analytics: "Statistik",
+  },
+  es: {
+    title: "webfortune — fortuna animada diaria",
+    surfacePill: "Animada Diaria",
+    eyebrow: "UNA FORTUNA ILUSTRADA AL DÍA. POR IDIOMA.",
+    headline: "Fortuna animada de hoy",
+    subtitle: "Historias diarias que amplían el archivo con el tiempo.",
+    source: "Ver código",
+    language: "Idioma",
+    date: "Fecha",
+    character: "Personaje",
+    topic: "Tema",
+    all: "Todos",
+    surprise: "Sorpréndeme",
+    play: "Reproducir",
+    pause: "Pausa",
+    still: "Imagen fija",
+    downloadStill: "Descargar imagen",
+    downloadClip: "Descargar clip",
+    buildingClip: "Creando clip…",
+    share: "Compartir escena",
+    shared: "Compartido",
+    copy: "Copiar texto",
+    copied: "Copiado",
+    archiveCount: (n) => (n === 1 ? "1 fortuna animada" : `${n} fortunas animadas`),
+    empty: "Todavía no hay fortunas animadas publicadas para este idioma.",
+    loadFailed: "No se pudo cargar esta fortuna animada ahora mismo.",
+    reduced: "El movimiento está desactivado. Se muestra una imagen fija.",
+    clipUnavailable: "Este navegador puede guardar la imagen, pero no crear el clip.",
+    legacyNotice:
+      "Esa fortuna aún no tiene escena animada — mostramos la última escena diaria.",
+    credit: "webfortune.app · Un poco de sabiduría. Mucho muu.",
+    footer: "Un pequeño rincón de internet, solo para ti.",
+    consentText: "¿Permitir analítica anónima de uso? Nunca se envía el texto de la fortuna.",
+    consentAccept: "Permitir",
+    consentReject: "No, gracias",
+    analytics: "Analítica",
+  },
+  pt: {
+    title: "webfortune — fortuna animada diária",
+    surfacePill: "Animada Diária",
+    eyebrow: "UMA FORTUNA ILUSTRADA POR DIA. POR IDIOMA.",
+    headline: "Fortuna animada de hoje",
+    subtitle: "Histórias diárias que fazem o arquivo crescer com o tempo.",
+    source: "Ver código",
+    language: "Idioma",
+    date: "Data",
+    character: "Personagem",
+    topic: "Tema",
+    all: "Todos",
+    surprise: "Surpreenda-me",
+    play: "Reproduzir",
+    pause: "Pausar",
+    still: "Imagem estática",
+    downloadStill: "Baixar imagem",
+    downloadClip: "Baixar clipe",
+    buildingClip: "Montando clipe…",
+    share: "Partilhar cena",
+    shared: "Partilhado",
+    copy: "Copiar texto",
+    copied: "Copiado",
+    archiveCount: (n) => (n === 1 ? "1 fortuna animada" : `${n} fortunas animadas`),
+    empty: "Ainda não há fortunas animadas publicadas para este idioma.",
+    loadFailed: "Não foi possível carregar esta fortuna animada agora.",
+    reduced: "O movimento está desligado. Mostrando uma imagem estática.",
+    clipUnavailable: "Este navegador pode salvar a imagem, mas não monta o clipe.",
+    legacyNotice:
+      "Essa fortuna ainda não tem cena animada — mostrando a cena diária mais recente.",
+    credit: "webfortune.app · Um pouco de sabedoria. Muito muu.",
+    footer: "Um cantinho da internet, só para você.",
+    consentText: "Permitir estatísticas anônimas de uso? Nenhum texto de fortuna é enviado.",
+    consentAccept: "Permitir",
+    consentReject: "Não, obrigado",
+    analytics: "Estatísticas",
+  },
+};
+
+function detectBrowserLocale(): string {
+  if (typeof window === "undefined") return "en";
+  const fromUrl = readAnimatedParams(window.location.search).locale;
+  if (fromUrl) return fromUrl;
+  const saved = window.localStorage?.getItem("webfortune-locale") || "";
+  if (SUPPORTED_LOCALES.includes(saved)) return saved;
+  for (const lang of navigator.languages || [navigator.language || "en"]) {
+    const base = String(lang).toLowerCase().split("-")[0];
+    if (SUPPORTED_LOCALES.includes(base)) return base;
+  }
+  return "en";
+}
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export default function AnimatedApp() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const playerRef = useRef<ScenePlayer | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const [allScenes, setAllScenes] = useState<SceneIndexEntry[]>([]);
+  const [indexLoaded, setIndexLoaded] = useState(false);
+  const [filterState, setFilterState] = useState({
+    locale: "en",
+    date: "",
+    cow: "",
+    category: "",
+    fortune: "",
+    reason: "daily",
+  });
+
+  const [activeManifest, setActiveManifest] = useState<SceneManifest | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const [clipSupported, setClipSupported] = useState(false);
+  const [buildingClip, setBuildingClip] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [statusError, setStatusError] = useState(false);
+  const [shareButtonText, setShareButtonText] = useState<string | null>(null);
+  const [copyButtonText, setCopyButtonText] = useState<string | null>(null);
+
+  const [showConsent, setShowConsent] = useState(false);
+  const [showAnalyticsPrefs, setShowAnalyticsPrefs] = useState(false);
+
+  const copy = TRANSLATIONS[filterState.locale] || TRANSLATIONS.en;
+
+  const selection: SceneSelection = selectActiveScene(allScenes, filterState, utcToday()) as SceneSelection;
+  const activeEntry = selection.scene;
+
+  const trackSceneEvent = useCallback(
+    (name: string, params: Record<string, string> = {}) => {
+      if (!activeEntry && name !== "scene_view") return;
+      track(name, {
+        locale: filterState.locale,
+        category: activeEntry?.category || "",
+        cow: activeEntry?.cow || "",
+        ...params,
+      });
+    },
+    [activeEntry, filterState.locale],
+  );
+
+  useEffect(() => {
+    document.documentElement.lang = filterState.locale;
+    document.title = copy.title;
+  }, [copy.title, filterState.locale]);
+
+  useEffect(() => {
+    setClipSupported(Boolean(detectClientClipMimeType()));
+
+    if (GA_ID) {
+      installGoogleAnalytics(GA_ID);
+      const consent = readConsent();
+      if (!consent) setShowConsent(true);
+      else setShowAnalyticsPrefs(true);
+    }
+
+    const initial = readAnimatedParams(window.location.search);
+    const resolvedLocale = initial.locale || detectBrowserLocale();
+    setFilterState({
+      locale: resolvedLocale,
+      date: initial.date,
+      cow: initial.cow,
+      category: initial.category,
+      fortune: initial.fortune,
+      reason: initial.fortune ? "permalink" : "daily",
+    });
+
+    if (canvasRef.current) {
+      const player = new ScenePlayer(canvasRef.current, {
+        onStateChange: ({ playing: isPlaying, reducedMotion: isReduced, hasScene }: PlayerState) => {
+          setPlaying(isPlaying);
+          setReducedMotion(isReduced);
+          if (isReduced && hasScene) {
+            const locCopy = TRANSLATIONS[resolvedLocale] || TRANSLATIONS.en;
+            setStatusMessage(locCopy.reduced);
+            setStatusError(false);
+          }
+        },
+      });
+      playerRef.current = player;
+      setReducedMotion(player.reducedMotion);
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch(`${API_BASE}/scenes/index.json`);
+        if (!resp.ok) throw new Error(`Index ${resp.status}`);
+        const data = await resp.json();
+        if (cancelled) return;
+        setAllScenes(filterPublishedScenes(data.scenes, utcToday()));
+      } catch {
+        if (cancelled) return;
+        setAllScenes([]);
+        setStatusMessage(TRANSLATIONS[resolvedLocale]?.loadFailed || TRANSLATIONS.en.loadFailed);
+        setStatusError(true);
+      } finally {
+        if (!cancelled) setIndexLoaded(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      playerRef.current?.destroy();
+      playerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!indexLoaded) return;
+    const seq = ++loadSeqRef.current;
+    const player = playerRef.current;
+
+    if (!activeEntry) {
+      setActiveManifest(null);
+      player?.pause();
+      player?.disposeFrames();
+      trackSceneEvent("scene_view", { reason: filterState.reason, result: "empty" });
+      return;
+    }
+
+    const query = buildAnimatedQuery({
+      locale: filterState.locale,
+      date: activeEntry.date,
+      cow: filterState.cow,
+      category: filterState.category,
+    });
+    window.history.replaceState(null, "", `${window.location.pathname}${query}`);
+
+    setStatusMessage("");
+    setStatusError(false);
+
+    (async () => {
+      try {
+        const manifestUrl = `${API_BASE}/scenes/v1/${encodeURIComponent(activeEntry.locale)}/${encodeURIComponent(activeEntry.date)}/manifest.json`;
+        const resp = await fetch(manifestUrl);
+        if (!resp.ok) throw new Error(`Manifest ${resp.status}`);
+        const manifest: SceneManifest = await resp.json();
+        if (seq !== loadSeqRef.current) return;
+
+        const frameUrls = [1, 2, 3, 4].map(
+          (n) =>
+            `${API_BASE}/scenes/v1/${encodeURIComponent(activeEntry.locale)}/${encodeURIComponent(activeEntry.date)}/frame-${n}.jpg`,
+        );
+        const drawables = await loadFrameDrawables(frameUrls);
+        if (seq !== loadSeqRef.current) {
+          for (const d of drawables) d.dispose();
+          return;
+        }
+
+        setActiveManifest(manifest);
+        if (player) {
+          await player.setScene(manifest, drawables, { credit: copy.credit });
+          if (player.reducedMotion) {
+            setStatusMessage(copy.reduced);
+            setStatusError(false);
+            trackSceneEvent("scene_view", { reason: filterState.reason, result: "reduced_motion" });
+            trackSceneEvent("scene_play", { result: "still" });
+          } else {
+            if (!detectClientClipMimeType()) {
+              setStatusMessage(copy.clipUnavailable);
+              setStatusError(false);
+            }
+            player.play();
+            trackSceneEvent("scene_view", { reason: filterState.reason, result: "ready" });
+            trackSceneEvent("scene_play", { result: "played" });
+          }
+        }
+      } catch {
+        if (seq !== loadSeqRef.current) return;
+        setActiveManifest(null);
+        setStatusMessage(copy.loadFailed);
+        setStatusError(true);
+      }
+    })();
+  }, [
+    activeEntry,
+    copy.clipUnavailable,
+    copy.credit,
+    copy.loadFailed,
+    copy.reduced,
+    filterState.category,
+    filterState.cow,
+    filterState.locale,
+    filterState.reason,
+    indexLoaded,
+    trackSceneEvent,
+  ]);
+
+  const currentPermalink = () => {
+    const query = buildAnimatedQuery({
+      locale: filterState.locale,
+      date: activeEntry?.date || "",
+    });
+    return `${window.location.origin}${window.location.pathname}${query}`;
+  };
+
+  const handleDownloadStill = async () => {
+    if (!activeManifest || !playerRef.current) return;
+    try {
+      const blob = await playerRef.current.exportPngBlob();
+      triggerDownload(blob, `webfortune-${activeManifest.fortuneId}-${activeManifest.cow}.png`);
+      trackSceneEvent("scene_download", { format: "png", result: "downloaded" });
+    } catch {
+      setStatusMessage(copy.loadFailed);
+      setStatusError(true);
+      trackSceneEvent("scene_download", { format: "png", result: "failed" });
+    }
+  };
+
+  const handleDownloadClip = async () => {
+    if (!activeManifest || !playerRef.current) return;
+    setBuildingClip(true);
+    try {
+      const { blob, extension, format } = await playerRef.current.exportClipBlob();
+      triggerDownload(
+        blob,
+        `webfortune-${activeManifest.fortuneId}-${activeManifest.cow}.${extension}`,
+      );
+      trackSceneEvent("scene_download", { format, result: "downloaded" });
+    } catch (err) {
+      const unavailable = err instanceof Error && err.message === "CLIP_UNAVAILABLE";
+      setStatusMessage(unavailable ? copy.clipUnavailable : copy.loadFailed);
+      setStatusError(!unavailable);
+      trackSceneEvent("scene_download", { format: "webm", result: "failed" });
+    } finally {
+      setBuildingClip(false);
+    }
+  };
+
+  const handleShare = async () => {
+    if (!activeManifest || !playerRef.current) return;
+    const url = currentPermalink();
+    const text = `${activeManifest.fortune}\n\n${url}`;
+    try {
+      if (typeof navigator.share === "function") {
+        const pngBlob = await playerRef.current.exportPngBlob();
+        const file = new File(
+          [pngBlob],
+          `webfortune-${activeManifest.fortuneId}-${activeManifest.cow}.png`,
+          { type: "image/png" },
+        );
+        if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: "webfortune", text, url, files: [file] });
+          trackSceneEvent("scene_share", { format: "png", result: "shared" });
+        } else {
+          await navigator.share({ title: "webfortune", text: activeManifest.fortune, url });
+          trackSceneEvent("scene_share", { format: "url", result: "shared" });
+        }
+        setShareButtonText(copy.shared);
+        window.setTimeout(() => setShareButtonText(null), 1800);
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      setShareButtonText(copy.copied);
+      window.setTimeout(() => setShareButtonText(null), 1800);
+      trackSceneEvent("scene_share", { format: "url", result: "files_unsupported" });
+    } catch (err) {
+      const cancelled = err instanceof Error && err.name === "AbortError";
+      trackSceneEvent("scene_share", {
+        format: "url",
+        result: cancelled ? "cancelled" : "failed",
+      });
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!activeManifest) return;
+    try {
+      await navigator.clipboard.writeText(activeManifest.fortune);
+      setCopyButtonText(copy.copied);
+      window.setTimeout(() => setCopyButtonText(null), 1800);
+    } catch {
+      setStatusMessage(copy.loadFailed);
+      setStatusError(true);
+    }
+  };
+
+  const { filters } = selection;
+
+  return (
+    <div id="page" className="page animated-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
+      <header className="header flex h-[92px] items-center justify-between">
+        <a className="brand" href="./" aria-label="webfortune animated home">
+          <span className="brand-icon" aria-hidden="true">
+            (oo)
+          </span>
+          webfortune<span className="brand-dot">.</span>
+        </a>
+        <div className="animated-header-right">
+          <span className="surface-pill" id="surface-pill">
+            {copy.surfacePill}
+          </span>
+          <a
+            className="source-link"
+            href="https://github.com/rodrinac/webfortune"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <span id="source-label">{copy.source}</span>
+            <ExternalLink aria-hidden="true" data-lucide="external-link" />
+          </a>
+        </div>
+      </header>
+
+      <div
+        id="analytics-consent"
+        className="analytics-consent"
+        role="region"
+        aria-labelledby="analytics-consent-text"
+        hidden={!showConsent}
+      >
+        <p id="analytics-consent-text">{copy.consentText}</p>
+        <div className="analytics-consent-actions">
+          <button
+            data-slot="button"
+            data-variant="outline"
+            type="button"
+            id="analytics-reject"
+            onClick={() => {
+              applyAnalyticsChoice("denied", GA_ID);
+              setShowConsent(false);
+              setShowAnalyticsPrefs(true);
+            }}
+          >
+            {copy.consentReject}
+          </button>
+          <button
+            data-slot="button"
+            data-variant="default"
+            type="button"
+            id="analytics-accept"
+            onClick={() => {
+              applyAnalyticsChoice("granted", GA_ID);
+              setShowConsent(false);
+              setShowAnalyticsPrefs(true);
+            }}
+          >
+            {copy.consentAccept}
+          </button>
+        </div>
+      </div>
+
+      <main className="animated-main">
+        <section className="animated-intro">
+          <p className="eyebrow">
+            <span aria-hidden="true">✦</span> <span id="eyebrow">{copy.eyebrow}</span>
+          </p>
+          <h1 id="headline">{copy.headline}</h1>
+          <p className="animated-subtitle" id="subtitle">
+            {copy.subtitle}
+          </p>
+        </section>
+
+        <section className="filter-bar" aria-label="Archive filters">
+          <div className="filter-group" id="locale-group">
+            <label data-slot="label" htmlFor="locale" id="locale-label">
+              {copy.language}
+            </label>
+            <div className="select-wrap">
+              <select
+                data-slot="select"
+                id="locale"
+                aria-label={copy.language}
+                value={filterState.locale}
+                onChange={(e) => {
+                  const nextLocale = e.target.value;
+                  window.localStorage?.setItem("webfortune-locale", nextLocale);
+                  setFilterState({
+                    locale: nextLocale,
+                    date: "",
+                    cow: "",
+                    category: "",
+                    fortune: "",
+                    reason: "filter",
+                  });
+                }}
+              >
+                <option value="en">English</option>
+                <option value="de">Deutsch</option>
+                <option value="es">Español</option>
+                <option value="pt">Português</option>
+              </select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <ChevronDown />
+              </span>
+            </div>
+          </div>
+
+          <div className="filter-group" id="date-group" hidden={!filters.showDateFilter}>
+            <label data-slot="label" htmlFor="date-select" id="date-label">
+              {copy.date}
+            </label>
+            <div className="date-nav">
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="prev-date"
+                aria-label="Older fortune"
+                disabled={!selection.prevScene}
+                onClick={() => {
+                  if (!selection.prevScene) return;
+                  setFilterState((prev) => ({
+                    ...prev,
+                    date: selection.prevScene!.date,
+                    fortune: "",
+                    reason: "archive",
+                  }));
+                }}
+              >
+                <ChevronLeft aria-hidden="true" />
+              </button>
+              <div className="select-wrap">
+                <select
+                  data-slot="select"
+                  id="date-select"
+                  aria-label={copy.date}
+                  value={activeEntry?.date || ""}
+                  onChange={(e) =>
+                    setFilterState((prev) => ({
+                      ...prev,
+                      date: e.target.value,
+                      fortune: "",
+                      reason: "archive",
+                    }))
+                  }
+                >
+                  {filters.dates.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <ChevronDown />
+                </span>
+              </div>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="next-date"
+                aria-label="Newer fortune"
+                disabled={!selection.nextScene}
+                onClick={() => {
+                  if (!selection.nextScene) return;
+                  setFilterState((prev) => ({
+                    ...prev,
+                    date: selection.nextScene!.date,
+                    fortune: "",
+                    reason: "archive",
+                  }));
+                }}
+              >
+                <ChevronRight aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="filter-group" id="cow-group" hidden={!filters.showCowFilter}>
+            <label data-slot="label" htmlFor="cow-filter" id="cow-label">
+              {copy.character}
+            </label>
+            <div className="select-wrap">
+              <select
+                data-slot="select"
+                id="cow-filter"
+                aria-label={copy.character}
+                value={filterState.cow}
+                onChange={(e) =>
+                  setFilterState((prev) => ({
+                    ...prev,
+                    cow: e.target.value,
+                    date: "",
+                    fortune: "",
+                    reason: "filter",
+                  }))
+                }
+              >
+                <option value="">{copy.all}</option>
+                {filters.cows.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <ChevronDown />
+              </span>
+            </div>
+          </div>
+
+          <div className="filter-group" id="category-group" hidden={!filters.showCategoryFilter}>
+            <label data-slot="label" htmlFor="category-filter" id="category-label">
+              {copy.topic}
+            </label>
+            <div className="select-wrap">
+              <select
+                data-slot="select"
+                id="category-filter"
+                aria-label={copy.topic}
+                value={filterState.category}
+                onChange={(e) =>
+                  setFilterState((prev) => ({
+                    ...prev,
+                    category: e.target.value,
+                    date: "",
+                    fortune: "",
+                    reason: "filter",
+                  }))
+                }
+              >
+                <option value="">{copy.all}</option>
+                {filters.categories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <ChevronDown />
+              </span>
+            </div>
+          </div>
+
+          <button
+            data-slot="button"
+            data-variant="outline"
+            type="button"
+            id="surprise-btn"
+            hidden={!filters.showSurprise}
+            onClick={() => {
+              if (selection.matchingScenes.length < 2) return;
+              const pool = selection.matchingScenes.filter((s) => s.date !== activeEntry?.date);
+              const pick =
+                pool[Math.floor(Math.random() * pool.length)] || selection.matchingScenes[0];
+              setFilterState((prev) => ({
+                ...prev,
+                date: pick.date,
+                fortune: "",
+                reason: "archive",
+              }));
+            }}
+          >
+            <Shuffle aria-hidden="true" />
+            <span id="surprise-label">{copy.surprise}</span>
+          </button>
+
+          <span className="archive-count" id="archive-count" aria-live="polite">
+            {copy.archiveCount(filters.totalInLocale)}
+          </span>
+        </section>
+
+        <p className="notice-banner" id="legacy-notice" role="status" hidden={!selection.legacyFallback}>
+          {selection.legacyFallback ? copy.legacyNotice : ""}
+        </p>
+
+        <section className="scene-workspace" aria-label="Animated fortune player">
+          <div className="stage-column">
+            <div className="stage-frame" id="stage-frame" aria-describedby="scene-caption">
+              <canvas
+                ref={canvasRef}
+                id="scene-canvas"
+                className="stage-canvas"
+                width={1080}
+                height={1920}
+                role="img"
+                aria-label={activeManifest?.alt || copy.headline}
+              />
+              <div className="stage-empty" id="stage-empty" hidden={Boolean(activeEntry)}>
+                <span className="stage-empty-cow" aria-hidden="true">
+                  (oo)
+                </span>
+                <p id="stage-empty-text">{copy.empty}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="detail-column">
+            <div className="scene-meta-row" id="scene-meta">
+              <span className="meta-chip">
+                <span id="meta-date-label">{copy.date}</span>:{" "}
+                <strong id="meta-date">{activeEntry?.date || "—"}</strong>
+              </span>
+              <span className="meta-chip">
+                <span id="meta-cow-label">{copy.character}</span>:{" "}
+                <strong id="meta-cow">{activeEntry?.cow || "—"}</strong>
+              </span>
+              <span className="meta-chip">
+                <span id="meta-category-label">{copy.topic}</span>:{" "}
+                <strong id="meta-category">{activeEntry?.category || "—"}</strong>
+              </span>
+            </div>
+
+            <div className="command-preview" id="command-preview" aria-label="Terminal command">
+              <span className="prompt-sigil" aria-hidden="true">
+                $
+              </span>
+              <span id="command-text">
+                {activeEntry ? commandForScene(activeEntry) : "fortune | cowsay"}
+              </span>
+            </div>
+
+            <blockquote id="scene-caption" className="caption-card" aria-live="polite">
+              {activeManifest?.fortune || ""}
+            </blockquote>
+            <p id="scene-alt" className="scene-alt-note">
+              {activeEntry?.alt || ""}
+            </p>
+
+            <div className="scene-actions">
+              <button
+                data-slot="button"
+                data-variant="default"
+                type="button"
+                id="play-toggle"
+                disabled={reducedMotion || !activeManifest}
+                onClick={() => {
+                  playerRef.current?.togglePlay();
+                  if (playerRef.current?.playing) {
+                    trackSceneEvent("scene_play", { result: "played" });
+                  }
+                }}
+              >
+                {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+                <span id="play-label">
+                  {reducedMotion ? copy.still : playing ? copy.pause : copy.play}
+                </span>
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="download-still"
+                disabled={!activeManifest}
+                onClick={handleDownloadStill}
+              >
+                <ImageIcon aria-hidden="true" />
+                <span id="download-still-label">{copy.downloadStill}</span>
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="download-clip"
+                disabled={!activeManifest || !clipSupported || buildingClip}
+                onClick={handleDownloadClip}
+              >
+                <Clapperboard aria-hidden="true" />
+                <span id="download-clip-label">
+                  {buildingClip ? copy.buildingClip : copy.downloadClip}
+                </span>
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="share-scene"
+                disabled={!activeManifest}
+                onClick={handleShare}
+              >
+                <Share aria-hidden="true" />
+                <span id="share-label">{shareButtonText || copy.share}</span>
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="copy-caption"
+                disabled={!activeManifest}
+                onClick={handleCopy}
+              >
+                <Copy aria-hidden="true" />
+                <span id="copy-label">{copyButtonText || copy.copy}</span>
+              </button>
+            </div>
+
+            <p
+              id="scene-status"
+              className={`scene-status${statusError ? " is-error" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              {statusMessage}
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div className="footer-info">
+          <span id="footer-label">{copy.footer}</span>
+          <a
+            className="support-link"
+            href="https://buymeacoffee.com/rodrinac"
+            target="_blank"
+            rel="noopener noreferrer"
+            id="support-link"
+          >
+            Buy me a coffee ☕
+          </a>
+          <button
+            type="button"
+            className="analytics-preferences"
+            id="analytics-preferences"
+            hidden={!showAnalyticsPrefs}
+            onClick={() => setShowConsent(true)}
+          >
+            {copy.analytics}
+          </button>
+        </div>
+        <span className="palette" aria-label="Catppuccin Mocha theme">
+          <i />
+          <i />
+          <i />
+          <i />
+          <span>Catppuccin Mocha</span>
+        </span>
+      </footer>
+    </div>
+  );
+}

@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn rewrite_preserves_think_in_meta_tags() {
-        let html = include_str!("../../web/index.html");
+        let html = include_str!("../../web/app/(public)/layout.tsx");
         let meta = share_meta(
             "Quiet pasture thoughts.",
             "locale=pt&cow=tux&think=true&fortune=brasil-3",
@@ -432,7 +432,7 @@ mod tests {
         assert!(rewritten.contains("</head>"));
         assert!(rewritten.contains("<body>ok</body>"));
 
-        let page = include_str!("../../web/index.html");
+        let page = include_str!("../../web/app/(public)/layout.tsx");
         for id in [
             "meta-description",
             "og-title",

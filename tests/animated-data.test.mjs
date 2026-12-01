@@ -188,8 +188,8 @@ test("production build omits Google Analytics from private /studio/ while keepin
   const outDir = mkdtempSync(join(tmpdir(), "webfortune-multipage-"));
   try {
     execFileSync(
-      "npx",
-      ["vite", "build", "--outDir", outDir, "--emptyOutDir"],
+      process.execPath,
+      ["scripts/build-web.mjs", "--outDir", outDir],
       {
         cwd: root,
         env: {

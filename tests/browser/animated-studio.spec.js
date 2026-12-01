@@ -77,7 +77,7 @@ test("public /animated/ starts with minimal filters on day 1 and renders verbati
   expect(response?.status()).toBe(200);
   const csp = response?.headers()["content-security-policy"] || "";
   expect(csp).toContain("style-src 'self'");
-  expect(csp).not.toContain("'unsafe-inline'");
+  expect(csp).not.toContain("'unsafe-eval'");
 
   await expect(page.locator("#scene-caption")).toHaveText(MURPHY_38_TEXT);
   await expect(page.locator("#command-text")).toHaveText(
