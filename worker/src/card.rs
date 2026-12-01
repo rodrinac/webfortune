@@ -68,6 +68,7 @@ pub struct Card<'a> {
     pub cow: &'a str,
     pub command: &'a str,
     pub tagline: &'a str,
+    pub think: bool,
 }
 
 // The committed `web/public/og.png` and the unit tests call this. The Worker
@@ -79,20 +80,23 @@ pub fn render_brand_card() -> Vec<u8> {
         cow: DEFAULT_COW,
         command: "fortune | cowsay",
         tagline: BRAND_TAGLINE,
+        think: false,
     })
 }
 
-pub fn render_fortune_card(message: &str, cow: &str, cow_name: &str) -> Vec<u8> {
+pub fn render_fortune_card(message: &str, cow: &str, cow_name: &str, think: bool) -> Vec<u8> {
+    let tool = if think { "cowthink" } else { "cowsay" };
     let command = if cow_name == "default" {
-        "fortune | cowsay".to_string()
+        format!("fortune | {tool}")
     } else {
-        format!("fortune | cowsay -f {cow_name}")
+        format!("fortune | {tool} -f {cow_name}")
     };
     render_card(&Card {
         message,
         cow,
         command: &command,
         tagline: BRAND_TAGLINE,
+        think,
     })
 }
 
@@ -116,7 +120,14 @@ pub fn render_card(card: &Card<'_>) -> Vec<u8> {
     paint_terminal(&mut canvas, frame);
     draw_header(&mut canvas, card.tagline);
     draw_command(&mut canvas, frame, card.command);
-    draw_speech(&mut canvas, frame, card.message, card.cow, card.command);
+    draw_speech(
+        &mut canvas,
+        frame,
+        card.message,
+        card.cow,
+        card.command,
+        card.think,
+    );
     draw_domain(&mut canvas, frame);
     encode_png(CARD_WIDTH, CARD_HEIGHT, &canvas.pixels)
 }
@@ -180,8 +191,15 @@ fn draw_command(canvas: &mut Canvas, frame: Rect, command: &str) {
     );
 }
 
-fn draw_speech(canvas: &mut Canvas, frame: Rect, message: &str, cow: &str, command: &str) {
-    let block = layout_speech(message, cow, speech_content(frame, command));
+fn draw_speech(
+    canvas: &mut Canvas,
+    frame: Rect,
+    message: &str,
+    cow: &str,
+    command: &str,
+    think: bool,
+) {
+    let block = layout_speech(message, cow, speech_content(frame, command), think);
     for row in &block.rows {
         let baseline = row.top + row.above;
         for (column, character) in row.text.chars().enumerate() {
@@ -394,13 +412,13 @@ struct Composed {
     cow_lines: usize,
 }
 
-fn layout_speech(message: &str, cow: &str, content: Rect) -> SpeechBlock {
+fn layout_speech(message: &str, cow: &str, content: Rect, think: bool) -> SpeechBlock {
     let font = font();
     let mut cache = GlyphCache::default();
     let message = cap_message(message);
     let cow = normalize_cow(cow);
     let alphabet = speech_alphabet(&message, &cow);
-    let lines = arrange(&message, &cow, content, &alphabet, font, &mut cache);
+    let lines = arrange(&message, &cow, content, &alphabet, font, &mut cache, think);
     let size = choose_size(font, &lines, content, &alphabet, &mut cache).unwrap_or(MIN_FONT_SIZE);
     position(lines, size, content, font, &alphabet, &mut cache)
 }
@@ -433,6 +451,7 @@ fn arrange(
     alphabet: &str,
     font: &Font,
     cache: &mut GlyphCache,
+    think: bool,
 ) -> Vec<String> {
     let max_cols = max_columns(font, content);
     let preferred = compose(
@@ -442,6 +461,7 @@ fn arrange(
         usize::MAX,
         usize::MAX,
         max_cols,
+        think,
     );
     if fits(
         font,
@@ -460,6 +480,7 @@ fn arrange(
         content,
         alphabet,
         max_cols,
+        think,
     };
     if let Some(lines) = best_wrap(message, cow, usize::MAX, usize::MAX, &mut fit) {
         return lines;
@@ -484,6 +505,7 @@ struct Fit<'a> {
     content: Rect,
     alphabet: &'a str,
     max_cols: usize,
+    think: bool,
 }
 
 fn best_wrap(
@@ -495,7 +517,15 @@ fn best_wrap(
 ) -> Option<Vec<String>> {
     let mut best: Option<(f32, usize, Vec<String>)> = None;
     for wrap in MIN_WRAP..=MAX_WRAP {
-        let composed = compose(message, cow, wrap, max_fortune, max_cow, fit.max_cols);
+        let composed = compose(
+            message,
+            cow,
+            wrap,
+            max_fortune,
+            max_cow,
+            fit.max_cols,
+            fit.think,
+        );
         if !fits(
             fit.font,
             &composed.lines,
@@ -539,7 +569,15 @@ fn best_truncation(
     for fortune_keep in fortune_keeps {
         for cow_keep in cow_keeps.clone() {
             for wrap in MIN_WRAP..=MAX_WRAP {
-                let composed = compose(message, cow, wrap, fortune_keep, cow_keep, fit.max_cols);
+                let composed = compose(
+                    message,
+                    cow,
+                    wrap,
+                    fortune_keep,
+                    cow_keep,
+                    fit.max_cols,
+                    fit.think,
+                );
                 if !fits(
                     fit.font,
                     &composed.lines,
@@ -957,6 +995,7 @@ fn compose(
     max_fortune_lines: usize,
     max_cow_lines: usize,
     max_cols: usize,
+    think: bool,
 ) -> Composed {
     let wrap = wrap.max(1);
     let mut wrapped = wrap_fortune(message, wrap);
@@ -994,7 +1033,7 @@ fn compose(
     }
     let fortune_lines = body.len();
     let cow_lines = cows.len();
-    let mut lines = bubble(&body);
+    let mut lines = bubble(&body, think);
     for line in &mut lines {
         *line = clip_cols(line, max_cols.max(1));
     }
@@ -1012,6 +1051,22 @@ fn speech(message: &str, cow: &str) -> String {
         message,
         cow,
         speech_content(terminal_frame(), "fortune | cowsay"),
+        false,
+    )
+    .rows
+    .into_iter()
+    .map(|row| row.text)
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+#[cfg(test)]
+fn thought(message: &str, cow: &str) -> String {
+    layout_speech(
+        message,
+        cow,
+        speech_content(terminal_frame(), "fortune | cowthink"),
+        true,
     )
     .rows
     .into_iter()
@@ -1065,12 +1120,14 @@ fn wrap_fortune(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn bubble(lines: &[String]) -> Vec<String> {
+fn bubble(lines: &[String], think: bool) -> Vec<String> {
     let size = lines.iter().map(|line| char_len(line)).max().unwrap_or(0);
     let mut out = Vec::with_capacity(lines.len() + 2);
     out.push(format!(" {}", "_".repeat(size + 2)));
     for (index, line) in lines.iter().enumerate() {
-        let (left, right) = if lines.len() == 1 {
+        let (left, right) = if think {
+            ('(', ')')
+        } else if lines.len() == 1 {
             ('<', '>')
         } else if index == 0 {
             ('/', '\\')
@@ -1240,7 +1297,7 @@ mod tests {
         assert!(hi.starts_with(" ____"));
         assert!(hi.contains("< Hi >"));
 
-        let wrapped = bubble(&wrap_fortune("one two three four five", 8));
+        let wrapped = bubble(&wrap_fortune("one two three four five", 8), false);
         let wrapped = wrapped.join("\n");
         assert!(wrapped.contains("/ one two \\"));
         assert!(wrapped.contains("| three   |"));
@@ -1264,17 +1321,23 @@ mod tests {
 
     #[test]
     fn fortune_cards_change_with_the_text_and_stay_small() {
-        let first = render_fortune_card("The early cow gets the grass.", DEFAULT_COW, "default");
+        let first = render_fortune_card(
+            "The early cow gets the grass.",
+            DEFAULT_COW,
+            "default",
+            false,
+        );
         let second = render_fortune_card(
             "Não deixes para amanhã o que podes fazer hoje, querida vaca.",
             "   \\\n    \\ tux",
             "tux",
+            false,
         );
         assert_ne!(first, second);
         assert_eq!(png_size(&second), (CARD_WIDTH, CARD_HEIGHT));
         assert!(second.len() < 300 * 1024);
         let huge = "wisdom ".repeat(400);
-        let clipped = render_fortune_card(&huge, "", "default");
+        let clipped = render_fortune_card(&huge, "", "default", false);
         assert_eq!(png_size(&clipped), (CARD_WIDTH, CARD_HEIGHT));
         assert!(clipped.len() < 300 * 1024);
         let stacked = "moo\n".repeat(160);
@@ -1282,6 +1345,42 @@ mod tests {
             speech(&stacked, DEFAULT_COW).contains('…'),
             "a fortune with more rows than the panel is truncated"
         );
+    }
+
+    #[test]
+    fn thought_cards_draw_thought_bubbles_and_fit() {
+        let think_cow = DEFAULT_COW.replace("\\", "o");
+        let single = thought("Moo.", &think_cow);
+        assert!(
+            single.contains("( Moo. )"),
+            "single line thought bubble: {single}"
+        );
+        assert!(!single.contains("< Moo. >"));
+
+        let multi = thought(
+            "Line one of a deep thought.\nLine two continues.",
+            &think_cow,
+        );
+        let bubble_lines: Vec<&str> = multi
+            .lines()
+            .filter(|line| line.starts_with('(') && line.ends_with(')'))
+            .collect();
+        assert_eq!(bubble_lines.len(), 2, "multiline thought bubble: {multi}");
+
+        let speech_png = render_fortune_card(BRAND_MESSAGE, DEFAULT_COW, "default", false);
+        let think_png = render_fortune_card(BRAND_MESSAGE, &think_cow, "default", true);
+        assert_ne!(speech_png, think_png);
+        assert_eq!(png_size(&think_png), (CARD_WIDTH, CARD_HEIGHT));
+        assert!(think_png.len() < 300 * 1024);
+
+        let block = layout_speech(
+            BRAND_MESSAGE,
+            &think_cow,
+            speech_content(terminal_frame(), "fortune | cowthink"),
+            true,
+        );
+        assert_block_inside(&block, "default think");
+        assert_mauve_inside(&think_png, block.content, "default think");
     }
 
     #[test]
@@ -1310,10 +1409,19 @@ mod tests {
             } else {
                 format!("fortune | cowsay -f {name}")
             };
-            let block = layout_speech(message, cow, speech_content(terminal_frame(), &command));
+            let block = layout_speech(
+                message,
+                cow,
+                speech_content(terminal_frame(), &command),
+                false,
+            );
             assert_block_inside(&block, name);
-            let png =
-                render_fortune_card(message, cow, if name == "long" { "default" } else { name });
+            let png = render_fortune_card(
+                message,
+                cow,
+                if name == "long" { "default" } else { name },
+                false,
+            );
             assert_eq!(png_size(&png), (CARD_WIDTH, CARD_HEIGHT));
             assert!(png.len() < 300 * 1024, "{name} png is {} bytes", png.len());
             assert_mauve_inside(&png, block.content, name);
@@ -1367,18 +1475,21 @@ mod tests {
             BRAND_MESSAGE,
             &default_cow,
             speech_content(landscape, "fortune | cowsay"),
+            false,
         )
         .size;
         let landscape_daemon = layout_speech(
             BRAND_MESSAGE,
             &daemon_cow,
             speech_content(landscape, "fortune | cowsay -f daemon"),
+            false,
         )
         .size;
         let landscape_stego = layout_speech(
             BRAND_MESSAGE,
             &stegosaurus_cow,
             speech_content(landscape, "fortune | cowsay -f stegosaurus"),
+            false,
         )
         .size;
         let daemon_gain = sizes["daemon"] / landscape_daemon;
@@ -1401,6 +1512,7 @@ mod tests {
             &stacked,
             DEFAULT_COW,
             speech_content(terminal_frame(), "fortune | cowsay"),
+            false,
         );
         assert_block_inside(&block, "stacked fortune");
         assert!(
@@ -1445,7 +1557,7 @@ mod tests {
             let png = if name == "og-brand.png" {
                 render_brand_card()
             } else {
-                render_fortune_card(message, cow, cow_name)
+                render_fortune_card(message, cow, cow_name, false)
             };
             std::fs::write(dir.join(name), png).expect("write sample");
         }

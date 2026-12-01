@@ -42,7 +42,10 @@ pub struct Reply {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Reply(Reply),
-    Cow(String),
+    Cow {
+        name: String,
+        think: bool,
+    },
     Fortune {
         locale: String,
         database: String,
@@ -61,6 +64,13 @@ pub enum Action {
         index: usize,
         cow: String,
     },
+    /// The same fortune as `Fortune`, drawn as a cowthink bubble plus cow art.
+    FortuneCowthink {
+        locale: String,
+        database: String,
+        index: usize,
+        cow: String,
+    },
     /// Render a 1200×1200 PNG. `fortune` is absent for the branded default card.
     OgImage(OgImage),
 }
@@ -70,6 +80,7 @@ pub struct OgImage {
     pub locale: String,
     pub cow: String,
     pub fortune: Option<OgFortune>,
+    pub think: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,6 +102,9 @@ pub fn og_cache_key(image: &OgImage) -> String {
             fortune.database, fortune.index
         ));
     }
+    if image.think {
+        query.push_str("&think=true");
+    }
     format!("https://og.cache.webfortune.invalid/og.png?{query}")
 }
 
@@ -103,6 +117,7 @@ pub struct ShareTarget {
     pub database: String,
     pub index: usize,
     pub fortune_id: String,
+    pub think: bool,
     pub page_query: String,
 }
 
@@ -112,6 +127,8 @@ enum ResponseFormat<'a> {
     Json,
     /// `cow` is the installed cow name, or `default` when the parameter is omitted.
     Cowsay(&'a str),
+    /// Same cow selection as `Cowsay`, drawn as a thought bubble.
+    Cowthink(&'a str),
 }
 
 /// `fortune -s` / `fortune -l`. The manifest lists the matching indexes; a
@@ -244,14 +261,36 @@ struct FortuneJsonBody<'a> {
     category: &'a str,
 }
 
-/// Plain-text body for `GET /?format=cowsay`. The bubble matches `web/cowsay.js`
-/// and the body ends with a newline. The `x-fortune-id` header is still set.
-pub fn fortune_cowsay(database: &str, index: usize, fortune: &str, cow_art: &str) -> Reply {
-    let mut body = crate::cowsay::render(fortune, crate::cowsay::WRAP_WIDTH, cow_art);
+fn fortune_balloon(
+    database: &str,
+    index: usize,
+    fortune: &str,
+    cow_art: &str,
+    think: bool,
+) -> Reply {
+    let mut body = if think {
+        crate::cowsay::render_think(fortune, crate::cowsay::WRAP_WIDTH, cow_art)
+    } else {
+        crate::cowsay::render(fortune, crate::cowsay::WRAP_WIDTH, cow_art)
+    };
     if !body.ends_with('\n') {
         body.push('\n');
     }
     with_fortune_id(text(200, body), database, index)
+}
+
+/// Plain-text body for `GET /?format=cowsay`. The bubble matches `web/cowsay.js`
+/// and the body ends with a newline. The `x-fortune-id` header is still set.
+/// A `$thoughts` slot in `cow_art` is drawn as `\`.
+pub fn fortune_cowsay(database: &str, index: usize, fortune: &str, cow_art: &str) -> Reply {
+    fortune_balloon(database, index, fortune, cow_art, false)
+}
+
+/// Plain-text body for `GET /?format=cowthink`. The bubble uses `(` and `)`
+/// on every line, the body ends with a newline, and `x-fortune-id` is still
+/// set. A `$thoughts` slot in `cow_art` is drawn as `o`.
+pub fn fortune_cowthink(database: &str, index: usize, fortune: &str, cow_art: &str) -> Reply {
+    fortune_balloon(database, index, fortune, cow_art, true)
 }
 
 /// JSON body for `GET /?format=json`. `category` is the database the fortune
@@ -316,10 +355,10 @@ fn parse_query_with<'a>(
         });
     };
 
-    // `cow` is part of the fortune query only for a single `format=cowsay`.
-    // Every other request still rejects it while scanning parameters, so the
-    // error stays the unsupported-parameter response.
-    let allow_cow = allow_format && cowsay_format(query);
+    // `cow` is part of the fortune query only for a single `format=cowsay`
+    // or `format=cowthink`. Every other request still rejects it while
+    // scanning parameters, so the error stays the unsupported-parameter response.
+    let allow_cow = allow_format && cow_format(query);
     let mut locale = None;
     let mut category = None;
     let mut fortune = None;
@@ -362,12 +401,16 @@ fn parse_query_with<'a>(
     let format = match response_format {
         None => ResponseFormat::Text,
         Some("json") => ResponseFormat::Json,
-        Some("cowsay") => {
-            let name = cow.unwrap_or("default");
-            if !valid_resource_name(name) {
+        Some(name @ ("cowsay" | "cowthink")) => {
+            let cow_name = cow.unwrap_or("default");
+            if !valid_resource_name(cow_name) {
                 return Err("Invalid cow.\n");
             }
-            ResponseFormat::Cowsay(name)
+            if name == "cowthink" {
+                ResponseFormat::Cowthink(cow_name)
+            } else {
+                ResponseFormat::Cowsay(cow_name)
+            }
         }
         Some(_) => return Err("Invalid format.\n"),
     };
@@ -402,8 +445,8 @@ fn parse_query_with<'a>(
     })
 }
 
-/// True when the query has one `format=cowsay` parameter and no second `format`.
-fn cowsay_format(query: &str) -> bool {
+/// True when the query has one `format=cowsay` or `format=cowthink` and no second `format`.
+fn cow_format(query: &str) -> bool {
     let mut format = None;
     for parameter in query.split('&') {
         let Some((name, value)) = parameter.split_once('=') else {
@@ -413,7 +456,7 @@ fn cowsay_format(query: &str) -> bool {
             return false;
         }
     }
-    format == Some("cowsay")
+    matches!(format, Some("cowsay" | "cowthink"))
 }
 
 fn find_locale<'a>(manifest: &'a Manifest, id: &str) -> Option<&'a Locale> {
@@ -607,6 +650,19 @@ fn apply_format(action: Action, format: ResponseFormat<'_>) -> Action {
             index,
             cow: cow.to_string(),
         },
+        (
+            ResponseFormat::Cowthink(cow),
+            Action::Fortune {
+                locale,
+                database,
+                index,
+            },
+        ) => Action::FortuneCowthink {
+            locale,
+            database,
+            index,
+            cow: cow.to_string(),
+        },
         (_, action) => action,
     }
 }
@@ -616,7 +672,7 @@ fn fortune(manifest: &Manifest, query: Option<&str>, random: f64, today: &str) -
         Ok(query) => query,
         Err(error) => return Action::Reply(text(400, error)),
     };
-    if let ResponseFormat::Cowsay(cow) = query.format {
+    if let ResponseFormat::Cowsay(cow) | ResponseFormat::Cowthink(cow) = query.format {
         if !manifest.cows.iter().any(|name| name == cow) {
             return Action::Reply(text(404, "Cow not found.\n"));
         }
@@ -727,14 +783,50 @@ pub fn handle_at(
         },
         _ => match path.strip_prefix("/cows/") {
             Some(name) if !valid_resource_name(name) => text(400, "Invalid cow.\n"),
-            Some(name) if manifest.cows.iter().any(|cow| cow == name) => {
-                return Action::Cow(name.to_string())
-            }
-            Some(_) => text(404, "Cow not found.\n"),
+            Some(name) => match parse_cow_think(query) {
+                Err(error) => text(400, error),
+                Ok(think) if manifest.cows.iter().any(|cow| cow == name) => {
+                    return Action::Cow {
+                        name: name.to_string(),
+                        think,
+                    };
+                }
+                Ok(_) => text(404, "Cow not found.\n"),
+            },
             None => text(404, "Not found.\n"),
         },
     };
     Action::Reply(reply)
+}
+
+fn parse_cow_think(query: Option<&str>) -> Result<bool, &'static str> {
+    let Some(query) = query else {
+        return Ok(false);
+    };
+    let mut think = None;
+    for parameter in query.split('&') {
+        if parameter == "think" {
+            return Err(if think.is_some() {
+                "Only one think parameter is supported.\n"
+            } else {
+                "Invalid think.\n"
+            });
+        }
+        let Some((name, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        if name != "think" {
+            continue;
+        }
+        if think.replace(value).is_some() {
+            return Err("Only one think parameter is supported.\n");
+        }
+    }
+    match think {
+        None => Ok(false),
+        Some("true") => Ok(true),
+        Some(_) => Err("Invalid think.\n"),
+    }
 }
 
 struct OgQuery<'a> {
@@ -742,6 +834,7 @@ struct OgQuery<'a> {
     category: &'a str,
     fortune: Option<&'a str>,
     cow: &'a str,
+    think: bool,
 }
 
 fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> {
@@ -759,10 +852,11 @@ fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> 
                 database, index, ..
             } => Some(OgFortune { database, index }),
             Action::Reply(reply) => return Err(reply),
-            Action::Cow(_)
+            Action::Cow { .. }
             | Action::OgImage(_)
             | Action::FortuneJson { .. }
-            | Action::FortuneCowsay { .. } => return Err(text(500, "Failed to load fortune.\n")),
+            | Action::FortuneCowsay { .. }
+            | Action::FortuneCowthink { .. } => return Err(text(500, "Failed to load fortune.\n")),
         }
     } else if !query.category.is_empty() {
         let locale = find_locale(manifest, query.locale).expect("validated locale");
@@ -777,6 +871,7 @@ fn og_image(manifest: &Manifest, query: Option<&str>) -> Result<OgImage, Reply> 
         locale: query.locale.to_string(),
         cow: query.cow.to_string(),
         fortune,
+        think: query.think,
     })
 }
 
@@ -787,6 +882,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
             category: "",
             fortune: None,
             cow: "default",
+            think: false,
         });
     };
 
@@ -794,6 +890,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
     let mut category = None;
     let mut fortune = None;
     let mut cow = None;
+    let mut think = None;
     for parameter in query.split('&') {
         if parameter.is_empty() {
             return Err(text(400, "Malformed query string.\n"));
@@ -806,6 +903,7 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
             "category" => &mut category,
             "fortune" => &mut fortune,
             "cow" => &mut cow,
+            "think" => &mut think,
             _ => return Err(text(400, OG_QUERY)),
         };
         if slot.replace(value).is_some() {
@@ -830,16 +928,23 @@ fn parse_og_query<'a>(manifest: &Manifest, query: Option<&'a str>) -> Result<OgQ
     if !valid_resource_name(cow) {
         return Err(text(400, "Invalid cow.\n"));
     }
+    let think = match think {
+        None => false,
+        Some("true") => true,
+        Some(_) => return Err(text(400, "Invalid think.\n")),
+    };
 
     Ok(OgQuery {
         locale,
         category,
         fortune,
         cow,
+        think,
     })
 }
 
-const OG_QUERY: &str = "Only one locale, category, cow, and fortune parameter are supported.\n";
+const OG_QUERY: &str =
+    "Only one locale, category, cow, fortune, and think parameter are supported.\n";
 
 /// Resolves the fortune a permalink would show. Locale may be omitted: English
 /// is tried first, then the other installed locales, so an id that exists in
@@ -852,6 +957,7 @@ pub fn share_target(manifest: &Manifest, query: Option<&str>) -> Option<ShareTar
     let cow_param = single(query, "cow")
         .filter(|name| valid_resource_name(name) && manifest.cows.iter().any(|cow| cow == name));
     let category_param = single(query, "category").filter(|name| valid_resource_name(name));
+    let think = think_flag(query);
     let cow = cow_param.unwrap_or("default");
     if !manifest.cows.iter().any(|name| name == cow) {
         return None;
@@ -880,12 +986,14 @@ pub fn share_target(manifest: &Manifest, query: Option<&str>) -> Option<ShareTar
                 locale: locale.id.clone(),
                 cow: cow.to_string(),
                 fortune_id: fortune_id(&database, index),
+                think,
                 page_query: page_query(
                     locale_param.is_some() || locale.id != "en",
                     &locale.id,
                     cow_param.is_some().then_some(cow),
                     (category_param.is_some() && category == category_param.unwrap_or_default())
                         .then_some(category),
+                    think,
                     fortune,
                 ),
                 database,
@@ -901,6 +1009,7 @@ fn page_query(
     locale: &str,
     cow: Option<&str>,
     category: Option<&str>,
+    think: bool,
     fortune: &str,
 ) -> String {
     let mut query = String::new();
@@ -921,8 +1030,28 @@ fn page_query(
     if let Some(category) = category.filter(|category| !category.is_empty()) {
         push("category", category);
     }
+    if think {
+        push("think", "true");
+    }
     push("fortune", fortune);
     query
+}
+
+/// Only a single `think=true` enables thought-bubble previews; malformed or
+/// repeated `think` parameters fall back to the speech bubble, matching the UI.
+fn think_flag(query: &str) -> bool {
+    let mut found = None;
+    for parameter in query.split('&') {
+        if parameter == "think" {
+            return false;
+        }
+        if let Some(value) = parameter.strip_prefix("think=") {
+            if found.replace(value).is_some() {
+                return false;
+            }
+        }
+    }
+    found == Some("true")
 }
 
 fn single<'a>(query: &'a str, name: &str) -> Option<&'a str> {
@@ -977,7 +1106,7 @@ mod tests {
               "locales": [
                 { "id": "en", "name": "English", "categories": ["art", "zippy"],
                   "databases": { "art": 2, "zippy": 3 } },
-                { "id": "pt", "name": "Português", "categories": [],
+                { "id": "pt", "name": "Português", "categories": ["brasil"],
                   "databases": { "brasil": 4 } }
               ],
               "cows": ["default", "tux"]
@@ -1008,7 +1137,56 @@ mod tests {
             reply_of(get("/categories", None)).body,
             "[\"art\",\"zippy\"]\n"
         );
-        assert_eq!(reply_of(get("/categories", Some("locale=pt"))).body, "[]\n");
+        assert_eq!(
+            reply_of(get("/categories", Some("locale=pt"))).body,
+            "[\"brasil\"]\n"
+        );
+    }
+
+    #[test]
+    fn single_file_locale_databases_are_listed_and_selectable() {
+        assert_eq!(
+            reply_of(get("/categories", Some("locale=pt"))).body,
+            "[\"brasil\"]\n"
+        );
+        // English categories stay the directory listing; the default locale
+        // is unchanged when `locale` is omitted.
+        assert_eq!(
+            reply_of(get("/categories", None)).body,
+            "[\"art\",\"zippy\"]\n"
+        );
+        assert_eq!(
+            get("/", Some("locale=pt&category=brasil")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            get("/", Some("locale=pt")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            get("/", Some("locale=pt&category=brasil&fortune=brasil-0")),
+            Action::Fortune {
+                locale: "pt".to_string(),
+                database: "brasil".to_string(),
+                index: 0,
+            }
+        );
+        assert_eq!(
+            reply_of(get("/", Some("locale=pt&category=nope"))).body,
+            "Fortune category not found.\n"
+        );
+        assert_eq!(
+            reply_of(get("/", Some("locale=pt&category=art"))).body,
+            "Fortune category not found.\n"
+        );
     }
 
     #[test]
@@ -1247,10 +1425,6 @@ mod tests {
                 "category=nope&fortune=art-0",
                 "Fortune category not found.\n",
             ),
-            (
-                "locale=pt&category=brasil&fortune=brasil-0",
-                "Fortune category not found.\n",
-            ),
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!((reply.status, reply.body.as_str()), (404, body), "{query}");
@@ -1261,11 +1435,6 @@ mod tests {
     fn unknown_resources_are_not_found() {
         for (path, query, body) in [
             ("/", Some("category=nope"), "Fortune category not found.\n"),
-            (
-                "/",
-                Some("locale=pt&category=brasil"),
-                "Fortune category not found.\n",
-            ),
             ("/cows/moose", None, "Cow not found.\n"),
             ("/nope", None, "Not found.\n"),
         ] {
@@ -1274,7 +1443,13 @@ mod tests {
         }
         assert_eq!(reply_of(get("/cows/..", None)).status, 404);
         assert_eq!(reply_of(get("/cows/a%20b", None)).body, "Invalid cow.\n");
-        assert_eq!(get("/cows/tux", None), Action::Cow("tux".to_string()));
+        assert_eq!(
+            get("/cows/tux", None),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
+        );
     }
 
     #[test]
@@ -1290,25 +1465,37 @@ mod tests {
                 "/",
                 Some("locale=pt&category=art&format=cowsay&cow=default"),
             ),
+            ("/", Some("format=cowthink")),
+            ("/", Some("format=cowthink&cow=tux&fortune=art-1")),
+            (
+                "/",
+                Some("locale=pt&category=art&format=cowthink&cow=default"),
+            ),
             ("/", Some("length=short")),
             ("/", Some("length=long&category=art")),
             ("/", Some("length=nope")),
             ("/", Some("length=short&fortune=art-0")),
             ("/", Some("length=short&format=json")),
             ("/", Some("length=long&format=cowsay&cow=tux")),
+            ("/", Some("length=long&format=cowthink&cow=tux")),
             ("/", Some("daily=true")),
             ("/", Some("daily=true&category=art&format=json")),
             ("/", Some("daily=true&locale=pt&format=cowsay&cow=tux")),
+            ("/", Some("daily=true&locale=pt&format=cowthink&cow=tux")),
             ("/", Some("daily=true&length=short")),
             ("/", Some("daily=nope")),
             ("/", Some("daily=true&fortune=art-0")),
             ("/", Some("format=cowsay&cow=moose")),
             ("/", Some("format=cowsay&cow=../etc")),
+            ("/", Some("format=cowthink&cow=moose")),
+            ("/", Some("format=cowthink&cow=../etc")),
             ("/health", None),
             ("/locales", None),
             ("/og.png", None),
             ("/og.png", Some("cow=tux&fortune=art-1")),
             ("/cows/tux", None),
+            ("/cows/tux", Some("think=true")),
+            ("/cows/tux", Some("think=false")),
             ("/missing", None),
         ] {
             assert_eq!(
@@ -1392,6 +1579,10 @@ mod tests {
             &fortune_cowsay("art", 0, "ok\n", "COW").headers,
             "200 fortune cowsay",
         );
+        assert_api_security_headers(
+            &fortune_cowthink("art", 0, "ok\n", "COW").headers,
+            "200 fortune cowthink",
+        );
         assert_api_security_headers(&reply_of(get("/health", None)).headers, "200 /health");
         assert_api_security_headers(&reply_of(get("/missing", None)).headers, "404");
         assert_api_security_headers(&text(400, "Invalid locale.\n").headers, "400");
@@ -1463,6 +1654,7 @@ mod tests {
                 locale: "en".to_string(),
                 cow: "default".to_string(),
                 fortune: None,
+                think: false,
             })
         );
         assert_eq!(
@@ -1474,7 +1666,48 @@ mod tests {
                     database: "brasil".to_string(),
                     index: 3,
                 }),
+                think: false,
             })
+        );
+        assert_eq!(
+            get(
+                "/og.png",
+                Some("locale=pt&cow=tux&fortune=brasil-3&think=true")
+            ),
+            Action::OgImage(OgImage {
+                locale: "pt".to_string(),
+                cow: "tux".to_string(),
+                fortune: Some(OgFortune {
+                    database: "brasil".to_string(),
+                    index: 3,
+                }),
+                think: true,
+            })
+        );
+        assert_eq!(
+            get("/og.png", Some("think=true")),
+            Action::OgImage(OgImage {
+                locale: "en".to_string(),
+                cow: "default".to_string(),
+                fortune: None,
+                think: true,
+            })
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=false"))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=1"))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think="))).body,
+            "Invalid think.\n"
+        );
+        assert_eq!(
+            reply_of(get("/og.png", Some("think=true&think=true"))).body,
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("fortune=not-a-fortune"))).body,
@@ -1494,11 +1727,11 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("fortune=art-0&fortune=zippy-1"),)).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("format=json"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(reply_of(get("/og.png", Some("category=nope"))).status, 404);
     }
@@ -1509,10 +1742,21 @@ mod tests {
             locale: "en".to_string(),
             cow: "default".to_string(),
             fortune: None,
+            think: false,
         };
         assert_eq!(
             og_cache_key(&branded),
             "https://og.cache.webfortune.invalid/og.png?locale=en&cow=default"
+        );
+        let branded_think = OgImage {
+            locale: "en".to_string(),
+            cow: "default".to_string(),
+            fortune: None,
+            think: true,
+        };
+        assert_eq!(
+            og_cache_key(&branded_think),
+            "https://og.cache.webfortune.invalid/og.png?locale=en&cow=default&think=true"
         );
 
         let pinned = match get("/og.png", Some("cow=tux&fortune=brasil-3&locale=pt")) {
@@ -1529,6 +1773,28 @@ mod tests {
             "https://og.cache.webfortune.invalid/og.png?locale=pt&cow=tux&database=brasil&index=3"
         );
         assert_eq!(og_cache_key(&pinned), og_cache_key(&reordered));
+
+        let pinned_think = match get(
+            "/og.png",
+            Some("think=true&cow=tux&fortune=brasil-3&locale=pt"),
+        ) {
+            Action::OgImage(image) => image,
+            other => panic!("expected og image, got {other:?}"),
+        };
+        let reordered_think = match get(
+            "/og.png",
+            Some("locale=pt&cow=tux&fortune=brasil-3&think=true"),
+        ) {
+            Action::OgImage(image) => image,
+            other => panic!("expected og image, got {other:?}"),
+        };
+        assert_eq!(pinned_think, reordered_think);
+        assert_ne!(pinned_think, pinned);
+        assert_eq!(
+            og_cache_key(&pinned_think),
+            "https://og.cache.webfortune.invalid/og.png?locale=pt&cow=tux&database=brasil&index=3&think=true"
+        );
+        assert_ne!(og_cache_key(&pinned_think), og_cache_key(&pinned));
 
         // category alone does not change the branded card for a locale/cow.
         let with_category = match get("/og.png", Some("category=art&cow=tux")) {
@@ -1555,7 +1821,34 @@ mod tests {
         assert_eq!(pinned.database, "brasil");
         assert_eq!(pinned.index, 3);
         assert_eq!(pinned.fortune_id, "brasil-3");
+        assert!(!pinned.think);
         assert_eq!(pinned.page_query, "locale=pt&cow=tux&fortune=brasil-3");
+
+        let thinking = share_target(
+            &manifest(),
+            Some("locale=pt&cow=tux&category=brasil&think=true&fortune=brasil-3"),
+        )
+        .expect("think permalink");
+        assert!(thinking.think);
+        assert_eq!(
+            thinking.page_query,
+            "locale=pt&cow=tux&category=brasil&think=true&fortune=brasil-3"
+        );
+
+        let bad_think = share_target(&manifest(), Some("think=false&fortune=art-1"))
+            .expect("invalid think falls back to speech");
+        assert!(!bad_think.think);
+        assert_eq!(bad_think.page_query, "fortune=art-1");
+
+        let repeated_think = share_target(&manifest(), Some("think=true&think=true&fortune=art-1"))
+            .expect("repeated think falls back to speech");
+        assert!(!repeated_think.think);
+        assert_eq!(repeated_think.page_query, "fortune=art-1");
+
+        let bare_think = share_target(&manifest(), Some("think=true&think&fortune=art-1"))
+            .expect("bare think falls back to speech");
+        assert!(!bare_think.think);
+        assert_eq!(bare_think.page_query, "fortune=art-1");
 
         let implied = share_target(&manifest(), Some("fortune=brasil-1")).expect("locale search");
         assert_eq!(implied.locale, "pt");
@@ -1591,6 +1884,12 @@ mod tests {
                 index,
             }
             | Action::FortuneCowsay {
+                locale,
+                database,
+                index,
+                ..
+            }
+            | Action::FortuneCowthink {
                 locale,
                 database,
                 index,
@@ -1710,6 +2009,9 @@ mod tests {
             "format=json ",
             "format=cowsay ",
             "format=COWSAY",
+            "format=cowthink ",
+            "format=COWTHINK",
+            "format=think",
             "format=xml",
         ] {
             let reply = reply_of(get("/", Some(query)));
@@ -1771,8 +2073,12 @@ mod tests {
             "Only one locale and category parameter are supported.\n"
         );
         assert_eq!(
+            reply_of(get("/categories", Some("format=cowthink"))).body,
+            "Only one locale and category parameter are supported.\n"
+        );
+        assert_eq!(
             reply_of(get("/og.png", Some("format=cowsay&cow=tux"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/categories", Some("locale=pt&format=json"))).body,
@@ -1865,6 +2171,11 @@ mod tests {
             "format=cowsay&cow=a%20b",
             "format=cowsay&cow=a/b",
             "format=cowsay&cow=has space",
+            "format=cowthink&cow=../etc",
+            "format=cowthink&cow=",
+            "format=cowthink&cow=a%20b",
+            "format=cowthink&cow=a/b",
+            "format=cowthink&cow=has space",
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!(
@@ -1883,6 +2194,11 @@ mod tests {
             "cow=moose&format=cowsay",
             "format=cowsay&cow=moose&fortune=art-99",
             "format=cowsay&cow=moose&category=nope",
+            "format=cowthink&cow=moose",
+            "format=cowthink&cow=..",
+            "cow=moose&format=cowthink",
+            "format=cowthink&cow=moose&fortune=art-99",
+            "format=cowthink&cow=moose&category=nope",
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!(
@@ -1903,6 +2219,7 @@ mod tests {
             "locale=fr&cow=tux",
             "cow=tux&locale",
             "format=cowsay&cow=tux&cow=default",
+            "format=cowthink&cow=tux&cow=default",
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!(
@@ -1924,6 +2241,22 @@ mod tests {
                 "Fortune category not found.\n",
             ),
             ("format=cowsay&category=../etc", 400, "Invalid category.\n"),
+            ("format=cowthink&locale=fr", 400, "Unsupported locale.\n"),
+            (
+                "format=cowthink&fortune=art-99",
+                404,
+                "Fortune not found.\n",
+            ),
+            (
+                "format=cowthink&category=nope",
+                404,
+                "Fortune category not found.\n",
+            ),
+            (
+                "format=cowthink&category=../etc",
+                400,
+                "Invalid category.\n",
+            ),
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!(
@@ -1975,6 +2308,30 @@ mod tests {
                 assert_eq!(index, 1);
             }
             other => panic!("expected tux, got {other:?}"),
+        }
+        let missing_think = reply_of(handle("GET", "/", Some("format=cowthink"), &manifest, 0.0));
+        assert_eq!(
+            (missing_think.status, missing_think.body.as_str()),
+            (404, "Cow not found.\n")
+        );
+        match handle(
+            "GET",
+            "/",
+            Some("format=cowthink&cow=tux&fortune=art-1"),
+            &manifest,
+            0.9,
+        ) {
+            Action::FortuneCowthink {
+                cow,
+                database,
+                index,
+                ..
+            } => {
+                assert_eq!(cow, "tux");
+                assert_eq!(database, "art");
+                assert_eq!(index, 1);
+            }
+            other => panic!("expected tux cowthink, got {other:?}"),
         }
     }
 
@@ -2037,6 +2394,168 @@ mod tests {
         assert!(markup.body.contains("<script>alert(\"1\")</script>"));
         assert!(!markup.body.contains("&lt;"));
         assert!(markup.body.ends_with("\nX\n"));
+
+        // A `$thoughts` slot still draws the cowsay tail, not `o`.
+        let slot = crate::cowsay::THOUGHTS_SLOT;
+        let slotted = format!("   {slot}\n    {slot} tux");
+        let with_slot = fortune_cowsay("art", 0, "Moo.\n", &slotted);
+        assert!(with_slot.body.contains("< Moo. >"));
+        assert!(with_slot.body.contains("   \\\n    \\ tux\n"));
+        assert!(!with_slot.body.contains(slot));
+    }
+
+    #[test]
+    fn cowthink_format_selects_the_same_fortune_as_plain_text_and_cowsay() {
+        let cases = [
+            (None, "format=cowthink", "format=cowsay", "default", 0.0),
+            (
+                Some("locale=en"),
+                "locale=en&format=cowthink&cow=default",
+                "locale=en&format=cowsay&cow=default",
+                "default",
+                0.4,
+            ),
+            (
+                Some("category=art"),
+                "category=art&format=cowthink&cow=tux",
+                "category=art&format=cowsay&cow=tux",
+                "tux",
+                0.999,
+            ),
+            (
+                Some("fortune=zippy-2"),
+                "cow=tux&format=cowthink&fortune=zippy-2",
+                "cow=tux&format=cowsay&fortune=zippy-2",
+                "tux",
+                0.2,
+            ),
+            (
+                Some("locale=pt&fortune=brasil-3"),
+                "locale=pt&fortune=brasil-3&format=cowthink",
+                "locale=pt&fortune=brasil-3&format=cowsay",
+                "default",
+                0.7,
+            ),
+            (
+                Some("category=art&fortune=art-1"),
+                "format=cowthink&cow=tux&category=art&fortune=art-1",
+                "format=cowsay&cow=tux&category=art&fortune=art-1",
+                "tux",
+                0.1,
+            ),
+            (
+                Some("locale=pt"),
+                "format=cowthink&locale=pt&cow=tux",
+                "format=cowsay&locale=pt&cow=tux",
+                "tux",
+                0.5,
+            ),
+            (
+                Some("category="),
+                "category=&format=cowthink",
+                "category=&format=cowsay",
+                "default",
+                0.4,
+            ),
+        ];
+        for (plain, think, say, cow, random) in cases {
+            let plain_action = handle("GET", "/", plain, &manifest(), random);
+            let think_action = handle("GET", "/", Some(think), &manifest(), random);
+            let say_action = handle("GET", "/", Some(say), &manifest(), random);
+            assert!(
+                matches!(plain_action, Action::Fortune { .. }),
+                "plain {plain:?} stayed text: {plain_action:?}"
+            );
+            match think_action {
+                Action::FortuneCowthink {
+                    cow: chosen,
+                    locale,
+                    database,
+                    index,
+                } => {
+                    assert_eq!(chosen, cow, "{think}");
+                    let picked = Action::Fortune {
+                        locale,
+                        database,
+                        index,
+                    };
+                    assert_eq!(picked, plain_action, "{plain:?} vs {think}");
+                    assert_eq!(picked, as_plain_fortune(say_action), "{think} vs {say}");
+                }
+                other => panic!("cowthink {think}: {other:?}"),
+            }
+            assert_eq!(
+                handle("HEAD", "/", Some(think), &manifest(), random),
+                handle("GET", "/", Some(think), &manifest(), random),
+                "HEAD {think}"
+            );
+        }
+    }
+
+    #[test]
+    fn cowthink_body_wraps_fortunes_and_draws_an_o_trail() {
+        let fortune = "line one\nline two is longer\nshort\n";
+        let slot = crate::cowsay::THOUGHTS_SLOT;
+        let art = format!("   {slot}\n    {slot} tux");
+        let reply = fortune_cowthink("off-color", 1, fortune, &art);
+        assert_eq!(reply.status, 200);
+        assert!(reply.headers.contains(&("content-type", TEXT.to_string())));
+        assert!(reply
+            .headers
+            .contains(&("cache-control", "no-store".to_string())));
+        assert!(reply
+            .headers
+            .contains(&("x-content-type-options", "nosniff".to_string())));
+        assert!(reply.headers.contains(&(
+            "strict-transport-security",
+            crate::security::STRICT_TRANSPORT_SECURITY.to_string()
+        )));
+        assert!(reply
+            .headers
+            .contains(&("x-fortune-id", "off-color-1".to_string())));
+        assert_eq!(
+            reply.body,
+            [
+                " ____________________",
+                "( line one           )",
+                "( line two is longer )",
+                "( short              )",
+                " --------------------",
+                "   o",
+                "    o tux",
+                "",
+            ]
+            .join("\n")
+        );
+        assert!(reply.body.ends_with('\n'));
+        assert!(!reply.body.contains('<'));
+        assert!(!reply.body.contains(slot));
+        assert!(!reply.body.contains('\\'));
+
+        let say = fortune_cowsay("off-color", 1, fortune, &art);
+        assert!(say.body.contains("/ line one           \\"));
+        assert!(say.body.contains("   \\\n    \\ tux\n"));
+        assert_eq!(
+            say.headers.iter().find(|(name, _)| *name == "x-fortune-id"),
+            reply
+                .headers
+                .iter()
+                .find(|(name, _)| *name == "x-fortune-id")
+        );
+
+        let single = fortune_cowthink("art", 0, "Moo.\n", "COW");
+        assert!(single
+            .headers
+            .contains(&("x-fortune-id", "art-0".to_string())));
+        assert_eq!(
+            single.body,
+            [" ______", "( Moo. )", " ------", "COW", ""].join("\n")
+        );
+
+        let markup = fortune_cowthink("art", 2, "<script>alert(\"1\")</script>\n", "X");
+        assert!(markup.body.contains("( <script>alert(\"1\")</script> )"));
+        assert!(!markup.body.contains("&lt;"));
+        assert!(markup.body.ends_with("\nX\n"));
     }
 
     fn length_manifest() -> Manifest {
@@ -2051,7 +2570,7 @@ mod tests {
                   "long": { "art": [1, 3], "poem": [0, 1], "zippy": [0, 2] }
                 },
                 {
-                  "id": "pt", "name": "Português", "categories": [],
+                  "id": "pt", "name": "Português", "categories": ["brasil"],
                   "databases": { "brasil": 4 },
                   "short": { "brasil": [] },
                   "long": { "brasil": [3, 1, 0, 2] }
@@ -2126,6 +2645,18 @@ mod tests {
         );
         assert_eq!(
             length_at("locale=pt&length=long", 0.9),
+            picked("pt", "brasil", 2)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.0),
+            picked("pt", "brasil", 3)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.4),
+            picked("pt", "brasil", 1)
+        );
+        assert_eq!(
+            length_at("locale=pt&category=brasil&length=long", 0.9),
             picked("pt", "brasil", 2)
         );
     }
@@ -2205,6 +2736,27 @@ mod tests {
                 }
                 other => panic!("cowsay {cowsay}: {other:?}"),
             }
+            let cowthink = cowsay.replace("format=cowsay", "format=cowthink");
+            match length_at(&cowthink, random) {
+                Action::FortuneCowthink {
+                    cow: chosen,
+                    locale,
+                    database,
+                    index,
+                } => {
+                    assert_eq!(chosen, cow, "{cowthink}");
+                    assert_eq!(
+                        Action::Fortune {
+                            locale,
+                            database,
+                            index,
+                        },
+                        expected,
+                        "{cowthink}"
+                    );
+                }
+                other => panic!("cowthink {cowthink}: {other:?}"),
+            }
             assert_eq!(
                 handle("HEAD", "/", Some(plain), &length_manifest(), random),
                 length_at(plain, random),
@@ -2259,6 +2811,7 @@ mod tests {
             "fortune=zippy-2&length=long",
             "length=long&format=json&fortune=zippy-2",
             "format=cowsay&cow=tux&length=short&fortune=art-1",
+            "format=cowthink&cow=tux&length=short&fortune=art-1",
             "length=short&fortune=art-99",
             "locale=pt&length=long&fortune=brasil-3",
             "category=art&length=short&fortune=art-0&format=json",
@@ -2282,6 +2835,7 @@ mod tests {
             ("length=long&locale=fr", "Unsupported locale.\n"),
             ("length=short&category=../etc", "Invalid category.\n"),
             ("length=short&format=cowsay&cow=../etc", "Invalid cow.\n"),
+            ("length=short&format=cowthink&cow=../etc", "Invalid cow.\n"),
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!((reply.status, reply.body.as_str()), (400, body), "{query}");
@@ -2297,7 +2851,7 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("length=short"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
     }
 
@@ -2315,14 +2869,23 @@ mod tests {
                 "No fortune of that length.\n",
             ),
             (
+                "category=poem&length=short&format=cowthink&cow=tux",
+                "No fortune of that length.\n",
+            ),
+            (
                 "category=nope&length=short",
                 "Fortune category not found.\n",
             ),
             (
-                "locale=pt&category=brasil&length=long",
+                "locale=pt&category=nope&length=long",
                 "Fortune category not found.\n",
             ),
+            (
+                "locale=pt&category=brasil&length=short",
+                "No fortune of that length.\n",
+            ),
             ("length=short&format=cowsay&cow=moose", "Cow not found.\n"),
+            ("length=short&format=cowthink&cow=moose", "Cow not found.\n"),
         ] {
             let reply = reply_of(length_at(query, 0.4));
             assert_eq!((reply.status, reply.body.as_str()), (404, body), "{query}");
@@ -2372,6 +2935,12 @@ mod tests {
                 index,
             }
             | Action::FortuneCowsay {
+                locale,
+                database,
+                index,
+                ..
+            }
+            | Action::FortuneCowthink {
                 locale,
                 database,
                 index,
@@ -2523,9 +3092,33 @@ mod tests {
             }
             other => panic!("expected cowsay, got {other:?}"),
         }
+        match on_date(
+            &manifest,
+            "format=cowthink&cow=tux&daily=true&category=art",
+            0.4,
+            today,
+        ) {
+            Action::FortuneCowthink {
+                cow,
+                locale,
+                database,
+                index,
+            } => {
+                assert_eq!(cow, "tux");
+                assert_eq!(
+                    (locale, database, index),
+                    fortune_key(&on_date(&manifest, "daily=true&category=art", 0.6, today))
+                );
+            }
+            other => panic!("expected cowthink, got {other:?}"),
+        }
         match on_date(&manifest, "daily=true&format=cowsay", 0.5, today) {
             Action::FortuneCowsay { cow, .. } => assert_eq!(cow, "default"),
             other => panic!("expected default cow, got {other:?}"),
+        }
+        match on_date(&manifest, "daily=true&format=cowthink", 0.5, today) {
+            Action::FortuneCowthink { cow, .. } => assert_eq!(cow, "default"),
+            other => panic!("expected default cowthink, got {other:?}"),
         }
 
         let length_manifest = length_manifest();
@@ -2607,6 +3200,35 @@ mod tests {
             }
             other => panic!("expected cowsay, got {other:?}"),
         }
+        match on_date(
+            &length_manifest,
+            "daily=true&length=long&format=cowthink&cow=tux&category=art",
+            0.25,
+            today,
+        ) {
+            Action::FortuneCowthink {
+                cow,
+                locale,
+                database,
+                index,
+            } => {
+                assert_eq!(cow, "tux");
+                assert_eq!(
+                    Action::Fortune {
+                        locale,
+                        database,
+                        index,
+                    },
+                    on_date(
+                        &length_manifest,
+                        "category=art&length=long&daily=true",
+                        0.75,
+                        today
+                    )
+                );
+            }
+            other => panic!("expected cowthink, got {other:?}"),
+        }
 
         // A date with no matching length list is the same 404 as a random draw.
         let missing = reply_of(on_date(&manifest, "daily=true&length=long", 0.4, today));
@@ -2626,6 +3248,16 @@ mod tests {
             today,
         ));
         assert_eq!((cow.status, cow.body.as_str()), (404, "Cow not found.\n"));
+        let think = reply_of(on_date(
+            &manifest,
+            "daily=true&format=cowthink&cow=moose",
+            0.4,
+            today,
+        ));
+        assert_eq!(
+            (think.status, think.body.as_str()),
+            (404, "Cow not found.\n")
+        );
     }
 
     #[test]
@@ -2677,6 +3309,7 @@ mod tests {
             "fortune=zippy-2&daily=true",
             "daily=true&format=json&fortune=art-1",
             "format=cowsay&cow=tux&daily=true&fortune=zippy-2",
+            "format=cowthink&cow=tux&daily=true&fortune=zippy-2",
             "locale=pt&daily=true&fortune=brasil-3",
             "category=art&daily=true&fortune=art-0&format=json",
             "daily=true&fortune=art-99",
@@ -2709,6 +3342,7 @@ mod tests {
             ("format=xml&daily=true", "Invalid format.\n"),
             ("daily=true&length=nope", "Invalid length.\n"),
             ("daily=true&format=cowsay&cow=../etc", "Invalid cow.\n"),
+            ("daily=true&format=cowthink&cow=../etc", "Invalid cow.\n"),
         ] {
             let reply = reply_of(get("/", Some(query)));
             assert_eq!((reply.status, reply.body.as_str()), (400, body), "{query}");
@@ -2724,11 +3358,11 @@ mod tests {
         );
         assert_eq!(
             reply_of(get("/og.png", Some("daily=true"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         assert_eq!(
             reply_of(get("/og.png", Some("cow=tux&daily=true"))).body,
-            "Only one locale, category, cow, and fortune parameter are supported.\n"
+            "Only one locale, category, cow, fortune, and think parameter are supported.\n"
         );
         // Routes that ignore the query string still ignore `daily`.
         assert_eq!(reply_of(get("/health", Some("daily=true"))).status, 200);
@@ -2742,7 +3376,132 @@ mod tests {
         );
         assert_eq!(
             get("/cows/tux", Some("daily=true")),
-            Action::Cow("tux".to_string())
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
         );
+    }
+
+    #[test]
+    fn cow_endpoint_supports_think_trail_and_rejects_bad_think() {
+        assert_eq!(
+            get("/cows/tux", None),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: false,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("think=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("think=true&daily=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+        assert_eq!(
+            get("/cows/tux", Some("foo=bar&think=true")),
+            Action::Cow {
+                name: "tux".to_string(),
+                think: true,
+            }
+        );
+
+        let slot = crate::cowsay::THOUGHTS_SLOT;
+        let bunny = format!("  {slot}\n   {slot}   \\\n        \\ /\\");
+        let render = |action| match action {
+            Action::Cow { think, .. } => {
+                crate::cowsay::with_thoughts(&bunny, if think { "o" } else { "\\" })
+            }
+            other => panic!("expected a cow, got {other:?}"),
+        };
+        assert_eq!(
+            render(get("/cows/tux", None)),
+            "  \\\n   \\   \\\n        \\ /\\"
+        );
+        assert_eq!(
+            render(get("/cows/tux", Some("think=true"))),
+            "  o\n   o   \\\n        \\ /\\"
+        );
+        assert_eq!(
+            render(get("/cows/tux", Some("daily=true&think=true"))),
+            "  o\n   o   \\\n        \\ /\\"
+        );
+
+        for query in [
+            "think",
+            "think=",
+            "think=false",
+            "think=TRUE",
+            "think=True",
+            "think=1",
+            "think=yes",
+            "think=true ",
+            "think=true\n",
+        ] {
+            let reply = reply_of(get("/cows/tux", Some(query)));
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (400, "Invalid think.\n"),
+                "{query}"
+            );
+            assert!(reply.headers.iter().any(|(name, value)| {
+                *name == "content-type" && value.starts_with("text/plain")
+            }));
+        }
+
+        for query in [
+            "think=true&think=true",
+            "think=true&think=false",
+            "think=false&think=true",
+            "think=true&daily=true&think=true",
+            "think=true&think",
+        ] {
+            let reply = reply_of(get("/cows/tux", Some(query)));
+            assert_eq!(
+                (reply.status, reply.body.as_str()),
+                (400, "Only one think parameter is supported.\n"),
+                "{query}"
+            );
+            assert!(reply.headers.iter().any(|(name, value)| {
+                *name == "content-type" && value.starts_with("text/plain")
+            }));
+        }
+
+        let missing = reply_of(get("/cows/moose", Some("think=true")));
+        assert_eq!(
+            (missing.status, missing.body.as_str()),
+            (404, "Cow not found.\n")
+        );
+        let invalid = reply_of(get("/cows/a%20b", Some("think=true")));
+        assert_eq!(
+            (invalid.status, invalid.body.as_str()),
+            (400, "Invalid cow.\n")
+        );
+
+        for (path, query) in [
+            ("/cows/tux", None),
+            ("/cows/tux", Some("think=true")),
+            ("/cows/tux", Some("think=true&daily=true")),
+            ("/cows/tux", Some("think=false")),
+            ("/cows/tux", Some("think=true&think=true")),
+            ("/cows/moose", Some("think=true")),
+            ("/cows/a%20b", Some("think=true")),
+        ] {
+            assert_eq!(
+                handle("HEAD", path, query, &manifest(), 0.4),
+                handle("GET", path, query, &manifest(), 0.4),
+                "{path} {query:?}"
+            );
+        }
+
+        assert_eq!(reply_of(get("/", Some("think=true"))).status, 400);
     }
 }
