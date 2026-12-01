@@ -48,3 +48,19 @@ To enable per-fortune previews:
 Enabling the routes sends every request for the site, including scripts and stylesheets, through the Worker and then to GitHub Pages. Ordinary responses are passed through. A GET or HEAD whose query names a real fortune is rewritten when the origin response is HTML. That origin fetch drops `Range`, `If-Range`, `If-None-Match`, and `If-Modified-Since`, then answers with the full rewritten document (status 200). HEAD keeps those headers, including `Content-Length`, and omits the body. That path does not use the API rate limiter. `/og.png` on `api.webfortune.app` uses the shared per-IP limiter, caches successful PNGs in the Workers Cache API under a canonical key, and applies a tighter per-IP limiter only on cache misses. It answers `Range` with the full image.
 
 References: [Cloudflare Workers](https://developers.cloudflare.com/workers/), [Wrangler](https://developers.cloudflare.com/workers/wrangler/), [GitHub Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
+
+## Animated fortunes, R2 storage, and private studio (staged rollout)
+
+The site currently ships three Vite entrypoints:
+
+- `/` — existing simulated terminal page (kept live during the staged rollout).
+- `/animated/` — new public daily animated fortune player and growing archive.
+- `/studio/` — private terminal core plus beat-sheet, draft upload/review, and daily publish panel (`noindex, nofollow`, zero analytics).
+
+To activate R2 persistence and Cloudflare Access lockdown in production:
+
+1. Create the R2 bucket in Cloudflare: `npx wrangler r2 bucket create webfortune-scenes`.
+2. Uncomment the `r2_buckets` binding (`SCENES`) in `worker/wrangler.jsonc`.
+3. Create a Cloudflare Access application protecting `webfortune.app/studio*` and `api.webfortune.app/studio*` (and `api.webfortune.app/*` excluding `/health` and `/scenes/*` when locking down the corpus API).
+4. Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `your-team.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the Access application AUD tag) as Worker vars/secrets.
+5. Once `/animated/` has seeded scenes and is ready to replace `/`, set `"LOCK_CORPUS_TO_STUDIO": "true"` in `worker/wrangler.jsonc` so `/`, `/categories`, `/cows`, `/locales`, and `/og.png` require a verified Cloudflare Access JWT while `/health` and `/scenes/*` remain public.

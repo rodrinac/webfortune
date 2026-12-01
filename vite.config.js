@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig, loadEnv } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { googleTagBootstrap, googleTagSnippet } from "./web/analytics.js";
@@ -52,9 +53,15 @@ function googleAnalyticsPlugin(measurementId) {
   };
   return {
     name: "google-analytics-tag",
-    transformIndexHtml(html) {
+    transformIndexHtml(html, ctx) {
+      // Never load analytics on the private studio surface.
+      const target = `${ctx?.path || ""} ${ctx?.filename || ""}`;
+      if (/\/studio\//i.test(target)) return html;
       if (!snippet) return html;
-      return html.replace("</head>", `${snippet}\n</head>`);
+      const adjusted = /\/animated\//i.test(target)
+        ? snippet.replace("./gtag-bootstrap.js", "../gtag-bootstrap.js")
+        : snippet;
+      return html.replace("</head>", `${adjusted}\n</head>`);
     },
     configureServer(server) {
       server.middlewares.use(serveBootstrap);
@@ -78,7 +85,17 @@ export default defineConfig(({ mode }) => {
     plugins: [tailwindcss(), googleAnalyticsPlugin(id)],
     root: "web",
     base: "./",
-    build: { outDir: "../dist", emptyOutDir: true },
+    build: {
+      outDir: "../dist",
+      emptyOutDir: true,
+      rollupOptions: {
+        input: {
+          main: resolve(process.cwd(), "web/index.html"),
+          animated: resolve(process.cwd(), "web/animated/index.html"),
+          studio: resolve(process.cwd(), "web/studio/index.html"),
+        },
+      },
+    },
     server: {
       headers: devSecurityHeaders(securityHeaders),
       proxy: {

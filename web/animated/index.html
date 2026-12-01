@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1e1e2e" />
+    <meta
+      id="meta-description"
+      name="description"
+      content="Daily illustrated and animated fortunes in English, Deutsch, Español, and Português."
+    />
+    <title>webfortune — daily animated fortune</title>
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  </head>
+  <body class="m-0">
+    <div id="page" class="page animated-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
+      <header class="header flex h-[92px] items-center justify-between">
+        <a class="brand" href="./" aria-label="webfortune animated home"
+          ><span class="brand-icon" aria-hidden="true">(oo)</span
+          >webfortune<span class="brand-dot">.</span></a
+        >
+        <div class="animated-header-right">
+          <span class="surface-pill" id="surface-pill">Daily Animated</span>
+          <a
+            class="source-link"
+            href="https://github.com/rodrinac/webfortune"
+            target="_blank"
+            rel="noreferrer"
+            ><span id="source-label">View source</span>
+            <i data-lucide="external-link" aria-hidden="true"></i></a
+          >
+        </div>
+      </header>
+
+      <div
+        id="analytics-consent"
+        class="analytics-consent"
+        role="region"
+        aria-labelledby="analytics-consent-text"
+        hidden
+      >
+        <p id="analytics-consent-text"></p>
+        <div class="analytics-consent-actions">
+          <button data-slot="button" data-variant="outline" type="button" id="analytics-reject">
+            No thanks
+          </button>
+          <button data-slot="button" data-variant="default" type="button" id="analytics-accept">
+            Allow
+          </button>
+        </div>
+      </div>
+
+      <main class="animated-main">
+        <section class="animated-intro">
+          <p class="eyebrow">
+            <span aria-hidden="true">✦</span>
+            <span id="eyebrow">ONE ILLUSTRATED FORTUNE A DAY. PER LANGUAGE.</span>
+          </p>
+          <h1 id="headline">Today's animated fortune</h1>
+          <p class="animated-subtitle" id="subtitle">
+            Curated daily stories that grow the archive over time.
+          </p>
+        </section>
+
+        <section class="filter-bar" aria-label="Archive filters">
+          <div class="filter-group" id="locale-group">
+            <label data-slot="label" for="locale" id="locale-label">Language</label>
+            <div class="select-wrap">
+              <select data-slot="select" id="locale" aria-label="Language">
+                <option value="en">English</option>
+                <option value="de">Deutsch</option>
+                <option value="es">Español</option>
+                <option value="pt">Português</option>
+              </select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <i data-lucide="chevron-down"></i>
+              </span>
+            </div>
+          </div>
+
+          <div class="filter-group" id="date-group" hidden>
+            <label data-slot="label" for="date-select" id="date-label">Date</label>
+            <div class="date-nav">
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="prev-date"
+                aria-label="Older fortune"
+              >
+                <i data-lucide="chevron-left" aria-hidden="true"></i>
+              </button>
+              <div class="select-wrap">
+                <select data-slot="select" id="date-select" aria-label="Date"></select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <i data-lucide="chevron-down"></i>
+                </span>
+              </div>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="next-date"
+                aria-label="Newer fortune"
+              >
+                <i data-lucide="chevron-right" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+
+          <div class="filter-group" id="cow-group" hidden>
+            <label data-slot="label" for="cow-filter" id="cow-label">Character</label>
+            <div class="select-wrap">
+              <select data-slot="select" id="cow-filter" aria-label="Character"></select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <i data-lucide="chevron-down"></i>
+              </span>
+            </div>
+          </div>
+
+          <div class="filter-group" id="category-group" hidden>
+            <label data-slot="label" for="category-filter" id="category-label">Topic</label>
+            <div class="select-wrap">
+              <select data-slot="select" id="category-filter" aria-label="Topic"></select>
+              <span data-slot="select-icon" aria-hidden="true">
+                <i data-lucide="chevron-down"></i>
+              </span>
+            </div>
+          </div>
+
+          <button
+            data-slot="button"
+            data-variant="outline"
+            type="button"
+            id="surprise-btn"
+            hidden
+          >
+            <i data-lucide="shuffle" aria-hidden="true"></i>
+            <span id="surprise-label">Surprise me</span>
+          </button>
+
+          <span class="archive-count" id="archive-count" aria-live="polite"></span>
+        </section>
+
+        <p class="notice-banner" id="legacy-notice" role="status" hidden></p>
+
+        <section class="scene-workspace" aria-label="Animated fortune player">
+          <div class="stage-column">
+            <div class="stage-frame" id="stage-frame" aria-describedby="scene-caption">
+              <canvas
+                id="scene-canvas"
+                class="stage-canvas"
+                width="1080"
+                height="1920"
+                role="img"
+                aria-label="Animated fortune scene"
+              ></canvas>
+              <div class="stage-empty" id="stage-empty" hidden>
+                <span class="stage-empty-cow" aria-hidden="true">(oo)</span>
+                <p id="stage-empty-text">No animated fortunes published for this language yet.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="detail-column">
+            <div class="scene-meta-row" id="scene-meta">
+              <span class="meta-chip"><span id="meta-date-label">Date</span>: <strong id="meta-date">—</strong></span>
+              <span class="meta-chip"><span id="meta-cow-label">Character</span>: <strong id="meta-cow">—</strong></span>
+              <span class="meta-chip"><span id="meta-category-label">Topic</span>: <strong id="meta-category">—</strong></span>
+            </div>
+
+            <div class="command-preview" id="command-preview" aria-label="Terminal command">
+              <span class="prompt-sigil" aria-hidden="true">$</span><span id="command-text">fortune | cowsay</span>
+            </div>
+
+            <blockquote id="scene-caption" class="caption-card" aria-live="polite"></blockquote>
+            <p id="scene-alt" class="scene-alt-note"></p>
+
+            <div class="scene-actions">
+              <button data-slot="button" data-variant="default" type="button" id="play-toggle" disabled>
+                <i data-lucide="play" aria-hidden="true"></i>
+                <span id="play-label">Play</span>
+              </button>
+              <button data-slot="button" data-variant="outline" type="button" id="download-still" disabled>
+                <i data-lucide="image" aria-hidden="true"></i>
+                <span id="download-still-label">Download image</span>
+              </button>
+              <button data-slot="button" data-variant="outline" type="button" id="download-clip" disabled>
+                <i data-lucide="clapperboard" aria-hidden="true"></i>
+                <span id="download-clip-label">Download clip</span>
+              </button>
+              <button data-slot="button" data-variant="outline" type="button" id="share-scene" disabled>
+                <i data-lucide="share" aria-hidden="true"></i>
+                <span id="share-label">Share scene</span>
+              </button>
+              <button data-slot="button" data-variant="outline" type="button" id="copy-caption" disabled>
+                <i data-lucide="copy" aria-hidden="true"></i>
+                <span id="copy-label">Copy text</span>
+              </button>
+            </div>
+
+            <p id="scene-status" class="scene-status" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div class="footer-info">
+          <span id="footer-label">A small corner of the internet, just for you.</span>
+          <a
+            class="support-link"
+            href="https://buymeacoffee.com/rodrinac"
+            target="_blank"
+            rel="noopener noreferrer"
+            id="support-link"
+          >Buy me a coffee ☕</a>
+          <button
+            type="button"
+            class="analytics-preferences"
+            id="analytics-preferences"
+            hidden
+          >Analytics</button>
+        </div>
+        <span class="palette" aria-label="Catppuccin Mocha theme"
+          ><i></i><i></i><i></i><i></i><span>Catppuccin Mocha</span></span
+        >
+      </footer>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

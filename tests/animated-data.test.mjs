@@ -1,0 +1,211 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+import {
+  CAPTION_MIN_PX,
+  buildAnimatedQuery,
+  commandForScene,
+  deriveGrowingFilters,
+  filterPublishedScenes,
+  isShortFortuneEligible,
+  pickCaptionLayout,
+  readAnimatedParams,
+  selectActiveScene,
+  utf8ByteLength,
+  wrapCaptionLines,
+} from "../web/animated-data.js";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+test("short-fortune byte gate preserves UTF-8 byte counts including ß and accents", () => {
+  const murphy38 =
+    "Allradantrieb bedeutet, daß man mit seinem Wagen erst dort\nsteckenbleibt, wo kein Abschleppwagen mehr hinkommt.";
+  assert.equal(utf8ByteLength(murphy38), 112);
+  assert.equal([...murphy38].length, 111);
+  assert.equal(isShortFortuneEligible(murphy38), true);
+
+  assert.equal(isShortFortuneEligible("a".repeat(160)), true);
+  assert.equal(isShortFortuneEligible("a".repeat(161)), false);
+  assert.equal(isShortFortuneEligible("   "), false);
+});
+
+test("caption wrap and layout enforce >= 64 px floor and verbatim text", () => {
+  const sample =
+    "Allradantrieb bedeutet, daß man mit seinem Wagen erst dort\nsteckenbleibt, wo kein Abschleppwagen mehr hinkommt.";
+  const layout = pickCaptionLayout(sample);
+  assert.equal(layout.eligible, true);
+  assert.ok(layout.fontSize >= CAPTION_MIN_PX);
+  assert.ok(layout.lines.join(" ").includes("daß"));
+
+  const accents = "Sabedoria: ação, coração, mañana, über, ç!";
+  const wrapped = wrapCaptionLines(accents, 20);
+  assert.equal(wrapped.fits, true);
+  assert.equal(wrapped.lines.join(" "), accents);
+
+  const unspaced = "x".repeat(45);
+  assert.equal(pickCaptionLayout(unspaced).eligible, false);
+});
+
+test("commandForScene formats cowsay and cowthink commands cleanly", () => {
+  assert.equal(
+    commandForScene({ category: "murphy", cow: "kangaroo", think: false }),
+    "fortune murphy | cowsay -f kangaroo",
+  );
+  assert.equal(
+    commandForScene({ category: "brasil", cow: "default", think: true }),
+    "fortune brasil | cowthink",
+  );
+});
+
+test("growing filters stay minimal on day 1 and expand as daily scenes accumulate", () => {
+  const dayOne = [
+    {
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+    },
+    {
+      date: "2026-12-05",
+      locale: "de",
+      fortuneId: "murphy-1",
+      category: "murphy",
+      cow: "fox",
+    },
+  ];
+  const published = filterPublishedScenes(dayOne, "2026-12-01");
+  assert.equal(published.length, 1);
+
+  const dayOneFilters = deriveGrowingFilters(published, "de");
+  assert.equal(dayOneFilters.totalInLocale, 1);
+  assert.equal(dayOneFilters.showDateFilter, false);
+  assert.equal(dayOneFilters.showCowFilter, false);
+  assert.equal(dayOneFilters.showCategoryFilter, false);
+  assert.equal(dayOneFilters.showSurprise, false);
+
+  const grown = filterPublishedScenes(
+    [
+      ...dayOne,
+      {
+        date: "2026-12-02",
+        locale: "de",
+        fortuneId: "computer-1",
+        category: "computer",
+        cow: "duck",
+      },
+      {
+        date: "2026-12-03",
+        locale: "de",
+        fortuneId: "murphy-2",
+        category: "murphy",
+        cow: "kangaroo",
+      },
+    ],
+    "2026-12-05",
+  );
+  const grownFilters = deriveGrowingFilters(grown, "de");
+  assert.equal(grownFilters.totalInLocale, 4);
+  assert.equal(grownFilters.showDateFilter, true);
+  assert.equal(grownFilters.showCowFilter, true);
+  assert.equal(grownFilters.showCategoryFilter, true);
+  assert.equal(grownFilters.showSurprise, true);
+});
+
+test("selectActiveScene handles daily selection, filters, and legacy ?fortune= fallback", () => {
+  const scenes = [
+    {
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+    },
+    {
+      date: "2026-11-30",
+      locale: "de",
+      fortuneId: "computer-4",
+      category: "computer",
+      cow: "duck",
+    },
+  ];
+
+  const daily = selectActiveScene(scenes, { locale: "de" }, "2026-12-01");
+  assert.equal(daily.scene.fortuneId, "murphy-38");
+  assert.equal(daily.prevScene.date, "2026-11-30");
+  assert.equal(daily.nextScene, null);
+  assert.equal(daily.legacyFallback, false);
+
+  const legacyHit = selectActiveScene(
+    scenes,
+    { locale: "de", fortune: "computer-4" },
+    "2026-12-01",
+  );
+  assert.equal(legacyHit.scene.date, "2026-11-30");
+  assert.equal(legacyHit.legacyFallback, false);
+
+  const legacyMiss = selectActiveScene(
+    scenes,
+    { locale: "de", fortune: "unillustrated-99" },
+    "2026-12-01",
+  );
+  assert.equal(legacyMiss.scene.fortuneId, "murphy-38");
+  assert.equal(legacyMiss.legacyFallback, true);
+});
+
+test("animated query params round-trip cleanly and reject invalid values", () => {
+  const parsed = readAnimatedParams(
+    "?locale=de&date=2026-12-01&cow=kangaroo&category=murphy",
+  );
+  assert.deepEqual(parsed, {
+    locale: "de",
+    date: "2026-12-01",
+    cow: "kangaroo",
+    category: "murphy",
+    fortune: "",
+  });
+  assert.equal(
+    buildAnimatedQuery(parsed),
+    "?locale=de&date=2026-12-01&cow=kangaroo&category=murphy",
+  );
+
+  const invalid = readAnimatedParams("?locale=xx&date=2026-02-30&cow=../bad");
+  assert.deepEqual(invalid, {
+    locale: "",
+    date: "",
+    cow: "",
+    category: "",
+    fortune: "",
+  });
+});
+
+test("production build omits Google Analytics from private /studio/ while keeping it on /animated/", () => {
+  const outDir = mkdtempSync(join(tmpdir(), "webfortune-multipage-"));
+  try {
+    execFileSync(
+      "npx",
+      ["vite", "build", "--outDir", outDir, "--emptyOutDir"],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          VITE_API_URL: "https://api.webfortune.app",
+          VITE_GA_MEASUREMENT_ID: "G-TESTSTUDIO99",
+        },
+        stdio: "pipe",
+      },
+    );
+    const studioHtml = readFileSync(join(outDir, "studio", "index.html"), "utf8");
+    const animatedHtml = readFileSync(join(outDir, "animated", "index.html"), "utf8");
+    assert.doesNotMatch(studioHtml, /googletagmanager|gtag-bootstrap/);
+    assert.match(studioHtml, /name="robots"\s+content="noindex, nofollow"/);
+    assert.match(animatedHtml, /gtag-bootstrap\.js/);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});

@@ -316,7 +316,7 @@ fn canonical_index(index: &str) -> bool {
     }
 }
 
-fn parse_fortune_id(id: &str) -> Option<(&str, usize)> {
+pub(crate) fn parse_fortune_id(id: &str) -> Option<(&str, usize)> {
     if !valid_resource_name(id) {
         return None;
     }

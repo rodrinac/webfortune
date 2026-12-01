@@ -1,0 +1,323 @@
+import { test, expect } from "./fixtures.js";
+
+// Valid tiny 1x1 JPEG bytes (SOI + APP0 + DQT + SOF0 + DHT + SOS + EOI).
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
+
+const MURPHY_38_TEXT =
+  "Allradantrieb bedeutet, daß man mit seinem Wagen erst dort\nsteckenbleibt, wo kein Abschleppwagen mehr hinkommt.";
+
+async function mockAnimatedScenes(page, scenes, manifests) {
+  await page.route("**/api/scenes/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/scenes/index.json")) {
+      return route.fulfill({ json: { version: 1, scenes } });
+    }
+    const manifestMatch = url.pathname.match(
+      /\/scenes\/v1\/([a-z]+)\/(\d{4}-\d{2}-\d{2})\/manifest\.json$/,
+    );
+    if (manifestMatch) {
+      const key = `${manifestMatch[1]}/${manifestMatch[2]}`;
+      const body = manifests[key];
+      if (!body) return route.fulfill({ status: 404, body: "Not found" });
+      return route.fulfill({ json: body });
+    }
+    if (/\/scenes\/v1\/[a-z]+\/\d{4}-\d{2}-\d{2}\/frame-[1-4]\.jpg$/.test(url.pathname)) {
+      return route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: TINY_JPEG,
+      });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+}
+
+test("public /animated/ starts with minimal filters on day 1 and renders verbatim ß caption", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/de/2026-12-01",
+      alt: "Cartoon kangaroo in a yellow 4x4 stuck in mud.",
+    },
+  ];
+  const manifests = {
+    "de/2026-12-01": {
+      version: 1,
+      styleVersion: "v1",
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+      think: false,
+      fortune: MURPHY_38_TEXT,
+      alt: "Cartoon kangaroo in a yellow 4x4 stuck in mud.",
+      shakeBeat: 3,
+      frames: [1, 2, 3, 4].map((index) => ({
+        index,
+        file: `frame-${index}.jpg`,
+        bytes: TINY_JPEG.length,
+      })),
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  const response = await page.goto("/animated/?locale=de");
+  expect(response?.status()).toBe(200);
+  const csp = response?.headers()["content-security-policy"] || "";
+  expect(csp).toContain("style-src 'self'");
+  expect(csp).not.toContain("'unsafe-inline'");
+
+  await expect(page.locator("#scene-caption")).toHaveText(MURPHY_38_TEXT);
+  await expect(page.locator("#command-text")).toHaveText(
+    "fortune murphy | cowsay -f kangaroo",
+  );
+  await expect(page.locator("#date-group")).toBeHidden();
+  await expect(page.locator("#cow-group")).toBeHidden();
+  await expect(page.locator("#category-group")).toBeHidden();
+  await expect(page.locator("#surprise-btn")).toBeHidden();
+  await expect(page.locator("#download-still")).toBeEnabled();
+});
+
+test("public /animated/ expands growing filters as more daily scenes exist and handles legacy ?fortune= fallback", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/de/2026-12-01",
+      alt: "Kangaroo in a yellow 4x4.",
+    },
+    {
+      date: "2026-11-30",
+      locale: "de",
+      fortuneId: "computer-1",
+      category: "computer",
+      cow: "duck",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/de/2026-11-30",
+      alt: "Duck debugging a server rack.",
+    },
+    {
+      date: "2026-11-29",
+      locale: "de",
+      fortuneId: "murphy-4",
+      category: "murphy",
+      cow: "fox",
+      think: true,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/de/2026-11-29",
+      alt: "Fox ponders a falling toast.",
+    },
+  ];
+  const manifests = {
+    "de/2026-12-01": {
+      ...scenes[0],
+      version: 1,
+      fortune: MURPHY_38_TEXT,
+      frames: [],
+    },
+    "de/2026-11-30": {
+      ...scenes[1],
+      version: 1,
+      fortune: "Kein Backup, kein Mitleid.",
+      frames: [],
+    },
+    "de/2026-11-29": {
+      ...scenes[2],
+      version: 1,
+      fortune: "Das Brot fällt immer auf die Butterseite.",
+      frames: [],
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/animated/?locale=de&fortune=unillustrated-99");
+
+  await expect(page.locator("#legacy-notice")).toBeVisible();
+  await expect(page.locator("#date-group")).toBeVisible();
+  await expect(page.locator("#cow-group")).toBeVisible();
+  await expect(page.locator("#category-group")).toBeVisible();
+  await expect(page.locator("#surprise-btn")).toBeVisible();
+
+  await page.locator("#cow-filter").selectOption("duck");
+  await expect(page.locator("#scene-caption")).toHaveText(
+    "Kein Backup, kein Mitleid.",
+  );
+  await expect(page.locator("#meta-cow")).toHaveText("duck");
+});
+
+test("public /animated/ respects prefers-reduced-motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const scenes = [
+    {
+      date: "2026-12-01",
+      locale: "en",
+      fortuneId: "art-1",
+      category: "art",
+      cow: "default",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-01",
+      alt: "A calm cow painting a sunset.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-01": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Good things come to those who moo.",
+      frames: [],
+    },
+  };
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/animated/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText(
+    "Good things come to those who moo.",
+  );
+  await expect(page.locator("#play-toggle")).toBeDisabled();
+  await expect(page.locator("#scene-status")).toContainText("Motion is off");
+});
+
+test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes", async ({
+  page,
+}) => {
+  const drafts = new Map();
+  let publishedPayload = null;
+
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^\/api/, "");
+
+    if (path === "/categories") return route.fulfill({ json: ["murphy"] });
+    if (path === "/cows") return route.fulfill({ json: ["default", "kangaroo"] });
+    if (path.startsWith("/cows/")) {
+      return route.fulfill({ contentType: "text/plain", body: "  (oo)\n" });
+    }
+    if (path === "/" || path === "") {
+      return route.fulfill({
+        contentType: "text/plain",
+        headers: { "x-fortune-id": "murphy-38" },
+        body: MURPHY_38_TEXT,
+      });
+    }
+    if (path === "/studio/drafts" && req.method() === "GET") {
+      return route.fulfill({ json: { drafts: [...drafts.values()] } });
+    }
+    if (path === "/studio/drafts" && req.method() === "POST") {
+      const body = req.postDataJSON();
+      const draft = {
+        jobId: "draft-20261201-abcd1234",
+        status: "awaiting_frames",
+        createdAt: "2026-12-01T12:00:00Z",
+        locale: body.locale,
+        fortuneId: body.fortuneId,
+        category: "murphy",
+        cow: body.cow,
+        think: Boolean(body.think),
+        fortune: MURPHY_38_TEXT,
+        styleVersion: "v1",
+        beats: body.beats,
+        alt: body.alt,
+        shakeBeat: body.shakeBeat,
+        framesUploaded: [],
+      };
+      drafts.set(draft.jobId, draft);
+      return route.fulfill({ status: 201, json: draft });
+    }
+    const frameMatch = path.match(/^\/studio\/drafts\/([^/]+)\/frame\/([1-4])$/);
+    if (frameMatch && req.method() === "PUT") {
+      const draft = drafts.get(frameMatch[1]);
+      const n = Number(frameMatch[2]);
+      if (!draft.framesUploaded.includes(n)) {
+        draft.framesUploaded.push(n);
+        draft.framesUploaded.sort();
+      }
+      if (draft.framesUploaded.length === 4) draft.status = "draft_ready";
+      return route.fulfill({ json: draft });
+    }
+    if (frameMatch && req.method() === "GET") {
+      return route.fulfill({ contentType: "image/jpeg", body: TINY_JPEG });
+    }
+    const publishMatch = path.match(/^\/studio\/drafts\/([^/]+)\/publish$/);
+    if (publishMatch && req.method() === "POST") {
+      const draft = drafts.get(publishMatch[1]);
+      const body = req.postDataJSON();
+      publishedPayload = { jobId: draft.jobId, date: body.date };
+      draft.status = "published";
+      draft.publishedDate = body.date;
+      return route.fulfill({
+        json: {
+          entry: {
+            date: body.date,
+            locale: draft.locale,
+            fortuneId: draft.fortuneId,
+            category: draft.category,
+            cow: draft.cow,
+          },
+          manifest: { ...draft, date: body.date },
+        },
+      });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+
+  await page.goto("/studio/");
+  await expect(page.locator("#studio-fortune-id")).toHaveText("murphy-38");
+  await expect(page.locator("#eligibility-pill")).toHaveText("Eligible");
+
+  await page.locator("#locale").selectOption("de");
+  await page.locator("#cow-style").selectOption("kangaroo");
+  await page.locator("#beat-1").fill("Kangaroo drives mustard 4x4 onto trail.");
+  await page.locator("#beat-2").fill("Wheels splash into deep mud.");
+  await page.locator("#beat-3").fill("Jeep sinks to the axles.");
+  await page.locator("#beat-4").fill("Tiny tow truck stranded across ravine.");
+  await page.locator("#alt-text").fill("Kangaroo in a yellow 4x4 stuck in mud.");
+  await page.locator("#create-draft-btn").click();
+
+  await expect(page.locator("#draft-inspector")).toBeVisible();
+  await expect(page.locator("#publish-draft-btn")).toBeDisabled();
+
+  for (let n = 1; n <= 4; n += 1) {
+    await page.locator(`input[data-frame="${n}"]`).setInputFiles({
+      name: `frame-${n}.jpg`,
+      mimeType: "image/jpeg",
+      buffer: TINY_JPEG,
+    });
+    await expect(page.locator(`#frame-state-${n}`)).toHaveText("Uploaded");
+  }
+
+  for (const box of await page.locator(".review-check").all()) {
+    await box.check();
+  }
+  await page.locator("#publish-date").fill("2026-12-01");
+  await expect(page.locator("#publish-draft-btn")).toBeEnabled();
+  await page.locator("#publish-draft-btn").click();
+
+  await expect(page.locator("#inspector-message")).toContainText(
+    "Published de/2026-12-01 (murphy-38).",
+  );
+  expect(publishedPayload).toEqual({
+    jobId: "draft-20261201-abcd1234",
+    date: "2026-12-01",
+  });
+});

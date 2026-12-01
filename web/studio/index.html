@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1e1e2e" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>webfortune studio — private terminal &amp; daily scene publisher</title>
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+  </head>
+  <body class="m-0">
+    <div id="page" class="page studio-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
+      <header class="header flex h-[84px] items-center justify-between">
+        <a class="brand" href="./" aria-label="webfortune studio home"
+          ><span class="brand-icon" aria-hidden="true">(oo)</span
+          >webfortune<span class="brand-dot">.</span></a
+        >
+        <div class="studio-header-right">
+          <span class="studio-badge">Private Studio · Cloudflare Access</span>
+          <a class="source-link" href="../animated/">
+            <span>Animated preview</span>
+            <i data-lucide="external-link" aria-hidden="true"></i>
+          </a>
+        </div>
+      </header>
+
+      <main class="studio-grid">
+        <section class="studio-card" aria-label="Private terminal fortune browser">
+          <h2>
+            <span>1. Terminal core (full corpus)</span>
+            <button data-slot="button" data-variant="default" type="button" id="refresh-fortune">
+              <i data-lucide="refresh-cw" aria-hidden="true"></i>
+              <span>Another fortune</span>
+            </button>
+          </h2>
+
+          <div class="studio-controls-row">
+            <div class="studio-field">
+              <label data-slot="label" for="locale">Language</label>
+              <div class="select-wrap">
+                <select data-slot="select" id="locale">
+                  <option value="en">English</option>
+                  <option value="de">Deutsch</option>
+                  <option value="es">Español</option>
+                  <option value="pt">Português</option>
+                </select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <i data-lucide="chevron-down"></i>
+                </span>
+              </div>
+            </div>
+
+            <div class="studio-field">
+              <label data-slot="label" for="category">Category</label>
+              <div class="select-wrap">
+                <select data-slot="select" id="category">
+                  <option value="">All categories</option>
+                </select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <i data-lucide="chevron-down"></i>
+                </span>
+              </div>
+            </div>
+
+            <div class="studio-field">
+              <label data-slot="label" for="cow-style">Cow</label>
+              <div class="select-wrap">
+                <select data-slot="select" id="cow-style">
+                  <option value="default">default</option>
+                </select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <i data-lucide="chevron-down"></i>
+                </span>
+              </div>
+            </div>
+
+            <div class="studio-field">
+              <label data-slot="label" for="length">Length</label>
+              <div class="select-wrap">
+                <select data-slot="select" id="length">
+                  <option value="short" selected>Short (&lt;= 160 B)</option>
+                  <option value="">Any length</option>
+                  <option value="long">Long (&gt; 160 B)</option>
+                </select>
+                <span data-slot="select-icon" aria-hidden="true">
+                  <i data-lucide="chevron-down"></i>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-switch-row">
+            <button
+              data-slot="switch"
+              type="button"
+              role="switch"
+              aria-checked="false"
+              id="think-toggle"
+              aria-label="Thought bubble (cowthink)"
+            >
+              <span data-slot="switch-thumb"></span>
+            </button>
+            <span>Thought bubble (<code>cowthink</code>)</span>
+          </div>
+
+          <div class="studio-terminal">
+            <div class="studio-terminal-bar">
+              <span id="studio-command">$ fortune | cowsay</span>
+              <span id="studio-fortune-id">—</span>
+            </div>
+            <pre id="studio-cow" class="studio-terminal-pre" aria-live="polite"></pre>
+          </div>
+
+          <div class="eligibility-row" id="eligibility-row">
+            <span id="eligibility-bytes">0 / 160 UTF-8 bytes</span>
+            <span id="eligibility-pill" class="eligibility-pill is-ok">Eligible</span>
+          </div>
+
+          <form id="draft-form" class="flex flex-col gap-3">
+            <h2><span>2. Beat sheet &amp; draft trigger</span></h2>
+            <div class="prompt-ref" id="prompt-ref"></div>
+
+            <div class="beats-grid">
+              <div class="studio-field">
+                <label data-slot="label" for="beat-1">Beat 1 (opening)</label>
+                <textarea id="beat-1" class="studio-textarea" required maxlength="400" placeholder="Establishing shot of the character..."></textarea>
+              </div>
+              <div class="studio-field">
+                <label data-slot="label" for="beat-2">Beat 2 (setup)</label>
+                <textarea id="beat-2" class="studio-textarea" required maxlength="400" placeholder="Action builds..."></textarea>
+              </div>
+              <div class="studio-field">
+                <label data-slot="label" for="beat-3">Beat 3 (twist)</label>
+                <textarea id="beat-3" class="studio-textarea" required maxlength="400" placeholder="Comedic twist..."></textarea>
+              </div>
+              <div class="studio-field">
+                <label data-slot="label" for="beat-4">Beat 4 (punchline)</label>
+                <textarea id="beat-4" class="studio-textarea" required maxlength="400" placeholder="Final visual payoff..."></textarea>
+              </div>
+            </div>
+
+            <div class="studio-controls-row">
+              <div class="studio-field">
+                <label data-slot="label" for="alt-text">Alt description (public accessibility)</label>
+                <input id="alt-text" class="studio-input" type="text" required maxlength="240" placeholder="Short description of the illustrated scene (without repeating the fortune)" />
+              </div>
+              <div class="studio-field">
+                <label data-slot="label" for="shake-beat">Optional shake beat</label>
+                <div class="select-wrap">
+                  <select data-slot="select" id="shake-beat">
+                    <option value="">None</option>
+                    <option value="1">Beat 1</option>
+                    <option value="2">Beat 2</option>
+                    <option value="3">Beat 3</option>
+                    <option value="4">Beat 4</option>
+                  </select>
+                  <span data-slot="select-icon" aria-hidden="true">
+                    <i data-lucide="chevron-down"></i>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p class="studio-note">
+              Creates a persistent R2 draft ready for M3 async image generation (or immediate manual JPEG upload &amp; publishing on the right). Fortune text is never sent as an image prompt.
+            </p>
+
+            <div class="studio-controls-row">
+              <button data-slot="button" data-variant="default" type="submit" id="create-draft-btn">
+                <i data-lucide="sparkles" aria-hidden="true"></i>
+                <span>Create draft</span>
+              </button>
+            </div>
+            <p id="create-status" class="studio-status" role="status" aria-live="polite"></p>
+          </form>
+        </section>
+
+        <section class="studio-card" aria-label="Draft review and daily publisher">
+          <h2>
+            <span>3. Draft queue, frame upload &amp; publish</span>
+            <button data-slot="button" data-variant="outline" type="button" id="reload-drafts">
+              <i data-lucide="refresh-cw" aria-hidden="true"></i>
+              <span>Refresh</span>
+            </button>
+          </h2>
+
+          <div id="drafts-list" class="drafts-list" aria-live="polite"></div>
+          <p id="drafts-empty" class="studio-note" hidden>No drafts in R2 yet. Create one from the terminal panel.</p>
+
+          <div id="draft-inspector" class="draft-inspector" hidden>
+            <div class="eligibility-row">
+              <span id="inspector-title">—</span>
+              <span id="inspector-status" class="draft-status-tag">awaiting_frames</span>
+            </div>
+
+            <div class="frames-upload-grid" id="frames-upload-grid">
+              <div class="frame-slot">
+                <div class="frame-slot-head"><span>Frame 1</span><span id="frame-state-1">Missing</span></div>
+                <input type="file" accept="image/jpeg" data-frame="1" aria-label="Upload frame 1 JPEG" />
+              </div>
+              <div class="frame-slot">
+                <div class="frame-slot-head"><span>Frame 2</span><span id="frame-state-2">Missing</span></div>
+                <input type="file" accept="image/jpeg" data-frame="2" aria-label="Upload frame 2 JPEG" />
+              </div>
+              <div class="frame-slot">
+                <div class="frame-slot-head"><span>Frame 3</span><span id="frame-state-3">Missing</span></div>
+                <input type="file" accept="image/jpeg" data-frame="3" aria-label="Upload frame 3 JPEG" />
+              </div>
+              <div class="frame-slot">
+                <div class="frame-slot-head"><span>Frame 4</span><span id="frame-state-4">Missing</span></div>
+                <input type="file" accept="image/jpeg" data-frame="4" aria-label="Upload frame 4 JPEG" />
+              </div>
+            </div>
+
+            <div class="studio-preview-wrap">
+              <div class="studio-preview-stage">
+                <canvas id="studio-preview-canvas" width="1080" height="1920"></canvas>
+              </div>
+            </div>
+
+            <div class="checklist" id="review-checklist">
+              <label><input type="checkbox" class="review-check" /> No stray text, letters, logos, or speech bubbles in any frame</label>
+              <label><input type="checkbox" class="review-check" /> Character and recurring props stay consistent across all 4 frames</label>
+              <label><input type="checkbox" class="review-check" /> Visual beats match the fortune cleanly and are safe to publish</label>
+            </div>
+
+            <div class="publish-row">
+              <div class="studio-field">
+                <label data-slot="label" for="publish-date">Daily publish date (UTC)</label>
+                <input id="publish-date" class="studio-input" type="date" />
+              </div>
+              <button data-slot="button" data-variant="default" type="button" id="publish-draft-btn" disabled>
+                <i data-lucide="upload" aria-hidden="true"></i>
+                <span>Publish / Schedule</span>
+              </button>
+              <button data-slot="button" data-variant="outline" type="button" id="delete-draft-btn">
+                <i data-lucide="trash-2" aria-hidden="true"></i>
+                <span>Delete</span>
+              </button>
+            </div>
+            <p id="inspector-message" class="studio-status" role="status" aria-live="polite"></p>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

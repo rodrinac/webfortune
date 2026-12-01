@@ -1,0 +1,303 @@
+export const SHORT_FORTUNE_MAX_BYTES = 160;
+export const EXPORT_WIDTH = 1080;
+export const EXPORT_HEIGHT = 1920;
+export const CAPTION_MIN_PX = 64;
+export const CAPTION_CANDIDATE_SIZES = [80, 76, 72, 68, 64];
+export const SAFE_INSET_X = 72;
+export const SAFE_BOTTOM_PX = 240;
+export const SUPPORTED_LOCALES = ["en", "de", "es", "pt"];
+
+export const STYLE_BIBLE =
+  "Warm painterly cartoon storybook illustration, rich saturated colors, soft cinematic light, slight film grain, portrait 9:16 composition. Absolutely no text, letters, numerals, watermarks, logos, signatures, or speech bubbles.";
+
+export const CHARACTER_CARDS = {
+  default:
+    "A charming expressive cream-and-brown cartoon cow with big warm eyes, small horns, and a tiny brass bell.",
+  "bud-frogs":
+    "Three lively green cartoon tree frogs with bright golden eyes sitting together on mossy stones.",
+  bunny:
+    "A fluffy warm-gray cartoon rabbit with tall expressive ears and a bright neckerchief.",
+  dragon:
+    "A friendly emerald-green storybook cartoon dragon with small golden wings and soft smoke puffs.",
+  duck:
+    "A cheerful round mallard cartoon duck with a bright orange beak and expressive eyebrows.",
+  elephant:
+    "A gentle slate-blue cartoon elephant with big floppy ears and a curious upturned trunk.",
+  fox:
+    "A clever rust-orange cartoon fox with a bushy white-tipped tail and bright amber eyes.",
+  gnu:
+    "A sturdy shaggy-maned cartoon wildebeest with curved horns and a dry, deadpan expression.",
+  kangaroo:
+    "A warm chestnut-brown cartoon kangaroo with tall ears, expressive eyes, and a mischievous grin.",
+  koala:
+    "A sleepy silver-gray cartoon koala with fluffy round ears clinging near eucalyptus branches.",
+  moose:
+    "A tall mahogany-brown cartoon moose with broad antlers and a calm, deadpan expression.",
+  pony:
+    "A compact golden-chestnut storybook pony with a flowing mane and bright expressive eyes.",
+  sheep:
+    "A cloud-fluffy cream cartoon sheep with a charcoal face and curious bright eyes.",
+  stegosaurus:
+    "A friendly sage-green cartoon stegosaurus with warm ochre back plates and a gentle smile.",
+  turkey:
+    "A plump chestnut cartoon turkey with fanned autumn-colored tail feathers and bright eyes.",
+  turtle:
+    "A calm olive-green cartoon turtle with a warm patterned shell and an unhurried smile.",
+};
+
+const encoder = new TextEncoder();
+
+export function utf8ByteLength(text) {
+  return encoder.encode(String(text ?? "")).length;
+}
+
+export function isShortFortuneEligible(text) {
+  const value = String(text ?? "");
+  return value.trim().length > 0 && utf8ByteLength(value) <= SHORT_FORTUNE_MAX_BYTES;
+}
+
+export function isValidIsoDate(date) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return false;
+  }
+  const [y, m, d] = date.split("-").map(Number);
+  if (y < 2020 || y > 2100 || m < 1 || m > 12 || d < 1) return false;
+  const check = new Date(Date.UTC(y, m - 1, d));
+  return (
+    check.getUTCFullYear() === y &&
+    check.getUTCMonth() === m - 1 &&
+    check.getUTCDate() === d
+  );
+}
+
+export function utcToday(now = new Date()) {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * Wrap verbatim fortune text on Unicode whitespace without hyphenating,
+ * splitting words, or normalizing characters (e.g. `ß` and accents remain exact).
+ */
+export function wrapCaptionLines(text, maxCharsPerLine) {
+  const limit = Math.max(1, Math.floor(maxCharsPerLine));
+  const raw = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  const paragraphs = raw.split("\n");
+  const lines = [];
+  let fits = true;
+
+  for (const paragraph of paragraphs) {
+    const trimmed = paragraph.trim();
+    if (!trimmed) {
+      if (lines.length > 0) lines.push("");
+      continue;
+    }
+    const words = trimmed.split(/\s+/);
+    let current = "";
+    for (const word of words) {
+      const wordLen = [...word].length;
+      if (wordLen > limit) {
+        fits = false;
+      }
+      if (!current) {
+        current = word;
+      } else if ([...current].length + 1 + wordLen <= limit) {
+        current = `${current} ${word}`;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+  }
+
+  return { fits, lines };
+}
+
+/**
+ * Choose the largest JetBrains Mono caption size >= 64 px (at 1080x1920 export)
+ * that fits cleanly inside the caption safe region without clipping.
+ */
+export function pickCaptionLayout(text) {
+  if (!isShortFortuneEligible(text)) {
+    return { eligible: false, fontSize: CAPTION_MIN_PX, lines: [], lineHeight: 0 };
+  }
+  const innerWidth = EXPORT_WIDTH - SAFE_INSET_X * 2 - 72; // 36px bubble padding each side
+  const maxCaptionHeight = 760; // leaves generous room for art, terminal bar, and bottom 240px safe area
+
+  for (const fontSize of CAPTION_CANDIDATE_SIZES) {
+    const charWidth = fontSize * 0.6;
+    const maxChars = Math.floor(innerWidth / charWidth);
+    const { fits, lines } = wrapCaptionLines(text, maxChars);
+    const lineHeight = Math.round(fontSize * 1.32);
+    const totalHeight = lines.length * lineHeight;
+    if (fits && lines.length > 0 && totalHeight <= maxCaptionHeight) {
+      return { eligible: true, fontSize, lines, lineHeight };
+    }
+  }
+
+  return { eligible: false, fontSize: CAPTION_MIN_PX, lines: [], lineHeight: 0 };
+}
+
+export function commandForScene({ category = "", cow = "default", think = false } = {}) {
+  const fortunePart = category ? `fortune ${category}` : "fortune";
+  const tool = think ? "cowthink" : "cowsay";
+  const cowPart = cow && cow !== "default" ? `${tool} -f ${cow}` : tool;
+  return `${fortunePart} | ${cowPart}`;
+}
+
+export function filterPublishedScenes(scenes, todayUtc = utcToday()) {
+  if (!Array.isArray(scenes)) return [];
+  return scenes
+    .filter(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        SUPPORTED_LOCALES.includes(item.locale) &&
+        isValidIsoDate(item.date) &&
+        item.date <= todayUtc &&
+        typeof item.fortuneId === "string" &&
+        item.fortuneId.length > 0,
+    )
+    .slice()
+    .sort((a, b) => b.date.localeCompare(a.date) || a.locale.localeCompare(b.locale));
+}
+
+/**
+ * Derive progressive filters strictly from published scenes so early days stay
+ * clean and new options appear automatically as daily scenes accumulate.
+ */
+export function deriveGrowingFilters(publishedScenes, activeLocale) {
+  const localeSet = new Set(publishedScenes.map((s) => s.locale));
+  const locales = SUPPORTED_LOCALES.filter((id) => localeSet.has(id));
+  const effectiveLocale = locales.includes(activeLocale)
+    ? activeLocale
+    : locales[0] || activeLocale || "en";
+
+  const localeScenes = publishedScenes.filter((s) => s.locale === effectiveLocale);
+  const dates = [...new Set(localeScenes.map((s) => s.date))].sort((a, b) =>
+    b.localeCompare(a),
+  );
+  const cows = [...new Set(localeScenes.map((s) => s.cow).filter(Boolean))].sort();
+  const categories = [
+    ...new Set(localeScenes.map((s) => s.category).filter(Boolean)),
+  ].sort();
+
+  return {
+    effectiveLocale,
+    locales,
+    dates,
+    cows,
+    categories,
+    totalInLocale: localeScenes.length,
+    showDateFilter: dates.length >= 2,
+    showCowFilter: cows.length >= 2,
+    showCategoryFilter: categories.length >= 2,
+    showSurprise: localeScenes.length >= 3,
+  };
+}
+
+/**
+ * Select the active published scene, honoring optional date/cow/category filters
+ * and legacy `?fortune=` permalinks with clean fallback metadata.
+ */
+export function selectActiveScene(
+  publishedScenes,
+  { locale = "en", date = "", cow = "", category = "", fortune = "" } = {},
+  todayUtc = utcToday(),
+) {
+  const published = filterPublishedScenes(publishedScenes, todayUtc);
+  const filters = deriveGrowingFilters(published, locale);
+  const activeLocale = filters.effectiveLocale;
+  const localeScenes = published.filter((s) => s.locale === activeLocale);
+
+  if (localeScenes.length === 0) {
+    return {
+      scene: null,
+      filters,
+      matchingScenes: [],
+      prevScene: null,
+      nextScene: null,
+      legacyFallback: Boolean(fortune),
+    };
+  }
+
+  let legacyFallback = false;
+  if (fortune) {
+    const exact =
+      localeScenes.find((s) => s.fortuneId === fortune) ||
+      published.find((s) => s.fortuneId === fortune);
+    if (exact) {
+      const exactFilters = deriveGrowingFilters(published, exact.locale);
+      const exactLocaleScenes = published.filter((s) => s.locale === exact.locale);
+      const idx = exactLocaleScenes.findIndex((s) => s.date === exact.date);
+      return {
+        scene: exact,
+        filters: exactFilters,
+        matchingScenes: exactLocaleScenes,
+        prevScene: idx >= 0 && idx + 1 < exactLocaleScenes.length ? exactLocaleScenes[idx + 1] : null,
+        nextScene: idx > 0 ? exactLocaleScenes[idx - 1] : null,
+        legacyFallback: false,
+      };
+    }
+    legacyFallback = true;
+  }
+
+  const validCow = cow && filters.cows.includes(cow) ? cow : "";
+  const validCategory = category && filters.categories.includes(category) ? category : "";
+  let matching = localeScenes.filter(
+    (s) =>
+      (!validCow || s.cow === validCow) &&
+      (!validCategory || s.category === validCategory),
+  );
+  if (matching.length === 0) {
+    matching = localeScenes;
+  }
+
+  let scene = null;
+  if (date && isValidIsoDate(date)) {
+    scene = matching.find((s) => s.date === date) || null;
+  }
+  if (!scene) {
+    scene = matching.find((s) => s.date === todayUtc) || matching[0];
+  }
+
+  const idx = matching.findIndex((s) => s.date === scene.date && s.locale === scene.locale);
+  return {
+    scene,
+    filters,
+    matchingScenes: matching,
+    prevScene: idx >= 0 && idx + 1 < matching.length ? matching[idx + 1] : null,
+    nextScene: idx > 0 ? matching[idx - 1] : null,
+    legacyFallback,
+  };
+}
+
+export function readAnimatedParams(search) {
+  const params = new URLSearchParams(search || "");
+  const single = (key) => {
+    const all = params.getAll(key);
+    return all.length === 1 ? all[0].trim() : "";
+  };
+  const locale = single("locale");
+  const date = single("date");
+  const cow = single("cow");
+  const category = single("category");
+  const fortune = single("fortune");
+  return {
+    locale: SUPPORTED_LOCALES.includes(locale) ? locale : "",
+    date: isValidIsoDate(date) ? date : "",
+    cow: /^[a-z0-9._-]+$/i.test(cow) ? cow : "",
+    category: /^[a-z0-9._-]+$/i.test(category) ? category : "",
+    fortune: /^[a-z0-9._-]+-\d+$/i.test(fortune) ? fortune : "",
+  };
+}
+
+export function buildAnimatedQuery({ locale = "", date = "", cow = "", category = "" } = {}) {
+  const params = new URLSearchParams();
+  if (locale && SUPPORTED_LOCALES.includes(locale)) params.set("locale", locale);
+  if (date && isValidIsoDate(date)) params.set("date", date);
+  if (cow) params.set("cow", cow);
+  if (category) params.set("category", category);
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
