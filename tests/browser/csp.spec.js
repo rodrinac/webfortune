@@ -1,5 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+
+const execFileAsync = promisify(execFile);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startPreviewServer } from "../../scripts/preview-server.mjs";
@@ -169,29 +172,44 @@ test("production build self-hosts fonts with no Google Fonts requests and passes
   }
 });
 
+let gaBuildDir = "";
+let gaServer = null;
+
+test.beforeAll(async () => {
+  test.setTimeout(90_000);
+  gaBuildDir = await mkdtemp(join(tmpdir(), "webfortune-csp-ga-"));
+  await execFileAsync(
+    process.execPath,
+    ["scripts/build-web.mjs", "--skip-config-check", "--outDir", gaBuildDir],
+    {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        VITE_GA_MEASUREMENT_ID: "G-TESTCSP123",
+        NEXT_PUBLIC_GA_MEASUREMENT_ID: "G-TESTCSP123",
+        VITE_API_URL: "",
+        NEXT_PUBLIC_API_URL: "",
+      },
+    },
+  );
+  gaServer = await startPreviewServer({ outDir: gaBuildDir, host: "127.0.0.1", port: 0 });
+});
+
+test.afterAll(async () => {
+  if (gaServer) {
+    await gaServer.close();
+    gaServer = null;
+  }
+  if (gaBuildDir) {
+    await rm(gaBuildDir, { recursive: true, force: true });
+    gaBuildDir = "";
+  }
+});
+
 test("consent banner and copy-screenshot run under production CSP without violations", async ({
   page,
 }) => {
-  const outDir = await mkdtemp(join(tmpdir(), "webfortune-csp-ga-"));
-  let server;
-  try {
-    execFileSync(
-      process.execPath,
-      ["scripts/build-web.mjs", "--skip-config-check", "--outDir", outDir],
-      {
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          VITE_GA_MEASUREMENT_ID: "G-TESTCSP123",
-          NEXT_PUBLIC_GA_MEASUREMENT_ID: "G-TESTCSP123",
-          VITE_API_URL: "",
-          NEXT_PUBLIC_API_URL: "",
-        },
-        stdio: "pipe",
-      },
-    );
-    server = await startPreviewServer({ outDir, host: "127.0.0.1", port: 0 });
-    const url = `${server.url}/`;
+  const url = `${gaServer.url}/`;
 
     await mockFortuneApi(page);
     await mockClipboardImage(page);
@@ -224,10 +242,4 @@ test("consent banner and copy-screenshot run under production CSP without violat
     await expect
       .poll(() => page.evaluate(() => window.__copiedScreenshotType))
       .toBe("image/png");
-  } finally {
-    if (server) {
-      await server.close();
-    }
-    await rm(outDir, { recursive: true, force: true });
-  }
 });
