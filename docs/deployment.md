@@ -57,10 +57,8 @@ The site currently ships three Next.js App Router static routes (exported into `
 - `/animated/` — new public daily animated fortune player and growing archive.
 - `/studio/` — private terminal core plus beat-sheet, draft upload/review, and daily publish panel (`noindex, nofollow`, zero analytics).
 
-To activate R2 persistence and Cloudflare Access lockdown in production:
+Production activation status and remaining cutover steps:
 
-1. Create the R2 bucket in Cloudflare: `npx wrangler r2 bucket create webfortune-scenes`.
-2. Uncomment the `r2_buckets` binding (`SCENES`) in `worker/wrangler.jsonc`.
-3. Create a Cloudflare Access application protecting `webfortune.app/studio*` and `api.webfortune.app/studio*` (and `api.webfortune.app/*` excluding `/health` and `/scenes/*` when locking down the corpus API).
-4. Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `your-team.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the Access application AUD tag) as Worker vars/secrets.
-5. Once `/animated/` has seeded scenes and is ready to replace `/`, set `"LOCK_CORPUS_TO_STUDIO": "true"` in `worker/wrangler.jsonc` so `/`, `/categories`, `/cows`, `/locales`, and `/og.png` require a verified Cloudflare Access JWT while `/health` and `/scenes/*` remain public.
+1. **R2 storage (`SCENES`):** Bound in `worker/wrangler.jsonc` to the `webfortune-scenes` R2 bucket. Public `/scenes/index.json` and `/scenes/v1/*` read published scenes (`date <= today UTC`); `/studio/drafts*` read/write drafts and promote published scenes.
+2. **Cloudflare Access secrets:** Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `webfortune.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the Access application AUD tag) as Worker **Secrets** so deploys never overwrite them, protecting `webfortune.app/studio*` and `api.webfortune.app/studio*` (with cookie `SameSite=None` for cross-origin studio calls).
+3. **Final cutover (after seeding initial daily scenes via `/studio/`):** Swap `/` to the animated page, extend Cloudflare Access to cover the corpus API routes (keeping `/health` and `/scenes/*` bypassed), and set `"LOCK_CORPUS_TO_STUDIO": "true"` in `worker/wrangler.jsonc`.
