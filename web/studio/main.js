@@ -230,7 +230,8 @@ async function renderDraftPreview(draft) {
   }
 }
 
-function selectDraft(draft) {
+function selectDraft(draft, { keepMessage = false } = {}) {
+  const sameDraft = Boolean(draft && selectedDraft && selectedDraft.jobId === draft.jobId);
   selectedDraft = draft;
   renderDraftList();
   if (!draft) {
@@ -240,7 +241,9 @@ function selectDraft(draft) {
   inspector.hidden = false;
   inspectorTitle.textContent = `${draft.locale} · ${draft.fortuneId} · ${draft.cow}`;
   inspectorStatus.textContent = draft.status;
-  setMsg(inspectorMsg, "");
+  if (!keepMessage && !sameDraft) {
+    setMsg(inspectorMsg, "");
+  }
   publishDateInput.value = draft.publishedDate || utcToday();
   for (const box of reviewChecks) box.checked = false;
 
@@ -285,7 +288,7 @@ function renderDraftList() {
   }
 }
 
-async function loadDrafts(selectJobId = null) {
+async function loadDrafts(selectJobId = null, { keepMessage = false } = {}) {
   try {
     const resp = await studioFetch("/studio/drafts");
     if (!resp.ok) {
@@ -300,10 +303,10 @@ async function loadDrafts(selectJobId = null) {
     renderDraftList();
     if (selectJobId) {
       const target = drafts.find((d) => d.jobId === selectJobId) || null;
-      selectDraft(target);
+      selectDraft(target, { keepMessage });
     } else if (selectedDraft) {
       const updated = drafts.find((d) => d.jobId === selectedDraft.jobId) || null;
-      selectDraft(updated);
+      selectDraft(updated, { keepMessage });
     }
   } catch {
     setMsg(createStatus, "Could not reach Studio API.", { error: true });
@@ -368,8 +371,8 @@ for (const input of frameInputs) {
         setMsg(inspectorMsg, data.error || `Frame ${frame} upload failed.`, { error: true });
         return;
       }
+      await loadDrafts(selectedDraft.jobId, { keepMessage: true });
       setMsg(inspectorMsg, `Frame ${frame} saved.`);
-      await loadDrafts(selectedDraft.jobId);
     } catch {
       setMsg(inspectorMsg, `Network error uploading frame ${frame}.`, { error: true });
     } finally {
@@ -402,11 +405,11 @@ publishBtn.addEventListener("click", async () => {
       updatePublishButtonState();
       return;
     }
+    await loadDrafts(selectedDraft.jobId, { keepMessage: true });
     setMsg(
       inspectorMsg,
       `Published ${data.entry.locale}/${data.entry.date} (${data.entry.fortuneId}).`,
     );
-    await loadDrafts(selectedDraft.jobId);
   } catch {
     setMsg(inspectorMsg, "Network error publishing scene.", { error: true });
     updatePublishButtonState();
