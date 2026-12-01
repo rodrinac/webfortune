@@ -162,6 +162,7 @@ test("drops unknown, malformed, and unavailable settings", async ({ page }) => {
   expect(new URL(page.url()).search).toBe("");
 
   await page.goto("/?locale=pt&cow=tux&category=not-a-thing");
+  await expect(page.locator("#app-loader")).toBeHidden();
   await expect(page.locator("#locale")).toHaveValue("pt");
   await expect(page.locator("#cow-style")).toHaveValue("tux");
   await expect(page.locator("#category")).toHaveValue("");
