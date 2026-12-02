@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -45,6 +46,13 @@ import {
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "/api").replace(/\/$/, "");
 const GA_ID = measurementId(process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || "");
+
+const LOCALE_OPTIONS = [
+  { id: "en", code: "EN", label: "English" },
+  { id: "de", code: "DE", label: "Deutsch" },
+  { id: "es", code: "ES", label: "Español" },
+  { id: "pt", code: "PT", label: "Português" },
+] as const;
 
 interface LocaleCopy {
   title: string;
@@ -287,8 +295,69 @@ export default function AnimatedApp() {
 
   const [showConsent, setShowConsent] = useState(false);
   const [showAnalyticsPrefs, setShowAnalyticsPrefs] = useState(false);
+  const [localeMenuOpen, setLocaleMenuOpen] = useState(false);
+  const localeDropdownRef = useRef<HTMLDivElement | null>(null);
+  const localeTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const copy = TRANSLATIONS[filterState.locale] || TRANSLATIONS.en;
+  const activeLocaleOption =
+    LOCALE_OPTIONS.find((option) => option.id === filterState.locale) || LOCALE_OPTIONS[0];
+
+  const selectLocale = useCallback((nextLocale: string) => {
+    window.localStorage?.setItem("webfortune-locale", nextLocale);
+    setFilterState({
+      locale: nextLocale,
+      date: "",
+      cow: "",
+      category: "",
+      fortune: "",
+      reason: "filter",
+    });
+    setLocaleMenuOpen(false);
+    localeTriggerRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!localeMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        localeDropdownRef.current &&
+        !localeDropdownRef.current.contains(event.target as Node)
+      ) {
+        setLocaleMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setLocaleMenuOpen(false);
+        localeTriggerRef.current?.focus();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = Array.from(
+          localeDropdownRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') || [],
+        );
+        if (items.length === 0) return;
+        event.preventDefault();
+        const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const nextIndex =
+          currentIndex === -1
+            ? event.key === "ArrowDown"
+              ? 0
+              : items.length - 1
+            : (currentIndex + delta + items.length) % items.length;
+        items[nextIndex]?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [localeMenuOpen]);
 
   const selection: SceneSelection = selectActiveScene(allScenes, filterState, utcToday()) as SceneSelection;
   const activeEntry = selection.scene;
@@ -544,6 +613,11 @@ export default function AnimatedApp() {
   };
 
   const { filters } = selection;
+  const hasArchiveFilters =
+    filters.showDateFilter ||
+    filters.showCowFilter ||
+    filters.showCategoryFilter ||
+    filters.showSurprise;
 
   return (
     <div id="page" className="page animated-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
@@ -558,6 +632,49 @@ export default function AnimatedApp() {
           <span className="surface-pill" id="surface-pill">
             {copy.surfacePill}
           </span>
+          <div className="locale-dropdown" ref={localeDropdownRef}>
+            <button
+              ref={localeTriggerRef}
+              id="locale"
+              type="button"
+              className="locale-trigger"
+              aria-haspopup="listbox"
+              aria-expanded={localeMenuOpen}
+              aria-controls="locale-menu"
+              aria-label={`${copy.language}: ${activeLocaleOption.label}`}
+              onClick={() => setLocaleMenuOpen((open) => !open)}
+            >
+              <span className="locale-code">[{activeLocaleOption.code}]</span>
+              <ChevronDown aria-hidden="true" className="locale-chevron" />
+            </button>
+            <ul
+              id="locale-menu"
+              className="locale-menu"
+              role="listbox"
+              aria-label={copy.language}
+              hidden={!localeMenuOpen}
+            >
+              {LOCALE_OPTIONS.map((option) => {
+                const isSelected = filterState.locale === option.id;
+                return (
+                  <li key={option.id} role="presentation">
+                    <button
+                      type="button"
+                      role="option"
+                      className="locale-option"
+                      aria-selected={isSelected}
+                      data-locale={option.id}
+                      onClick={() => selectLocale(option.id)}
+                    >
+                      <span className="locale-option-code">[{option.code}]</span>
+                      <span className="locale-option-name">{option.label}</span>
+                      {isSelected && <Check aria-hidden="true" className="locale-option-check" />}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
           <a
             className="source-link"
             href="https://github.com/rodrinac/webfortune"
@@ -619,41 +736,10 @@ export default function AnimatedApp() {
           </p>
         </section>
 
-        <section className="filter-bar" aria-label="Archive filters">
-          <div className="filter-group" id="locale-group">
-            <label data-slot="label" htmlFor="locale" id="locale-label">
-              {copy.language}
-            </label>
-            <div className="select-wrap">
-              <select
-                data-slot="select"
-                id="locale"
-                aria-label={copy.language}
-                value={filterState.locale}
-                onChange={(e) => {
-                  const nextLocale = e.target.value;
-                  window.localStorage?.setItem("webfortune-locale", nextLocale);
-                  setFilterState({
-                    locale: nextLocale,
-                    date: "",
-                    cow: "",
-                    category: "",
-                    fortune: "",
-                    reason: "filter",
-                  });
-                }}
-              >
-                <option value="en">English</option>
-                <option value="de">Deutsch</option>
-                <option value="es">Español</option>
-                <option value="pt">Português</option>
-              </select>
-              <span data-slot="select-icon" aria-hidden="true">
-                <ChevronDown />
-              </span>
-            </div>
-          </div>
-
+        <section
+          className={`filter-bar${hasArchiveFilters ? "" : " is-compact"}`}
+          aria-label="Archive filters"
+        >
           <div className="filter-group" id="date-group" hidden={!filters.showDateFilter}>
             <label data-slot="label" htmlFor="date-select" id="date-label">
               {copy.date}
