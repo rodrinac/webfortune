@@ -14,9 +14,11 @@ import {
   filterPublishedScenes,
   isShortFortuneEligible,
   pickCaptionLayout,
+  pickHighlightIndices,
   readAnimatedParams,
   resolveStudioApiBase,
   selectActiveScene,
+  splitFortuneAttribution,
   utf8ByteLength,
   wrapCaptionLines,
 } from "../web/animated-data.js";
@@ -50,6 +52,66 @@ test("caption wrap and layout enforce >= 64 px floor and verbatim text", () => {
 
   const unspaced = "x".repeat(45);
   assert.equal(pickCaptionLayout(unspaced).eligible, false);
+});
+
+test("splitFortuneAttribution splits trailing fortune(6) attributions verbatim", () => {
+  const standard =
+    'Receiving a million dollars tax free will make you feel better than being\nflat broke and having a stomach ache.\n\t\t-- Dolph Sharp, "I\'m O.K., You\'re Not So Hot"';
+  assert.deepEqual(splitFortuneAttribution(standard), {
+    quote:
+      "Receiving a million dollars tax free will make you feel better than being\nflat broke and having a stomach ache.",
+    attribution: '-- Dolph Sharp, "I\'m O.K., You\'re Not So Hot"',
+  });
+
+  const emDash = "Allradantrieb bedeutet, daß man steckenbleibt.\n— Murphy's Gesetz";
+  assert.deepEqual(splitFortuneAttribution(emDash), {
+    quote: "Allradantrieb bedeutet, daß man steckenbleibt.",
+    attribution: "— Murphy's Gesetz",
+  });
+
+  const twoLineAttr = "Wisdom comes slowly.\n\t\t-- Anonymous,\n\t\t   Collected Sayings";
+  assert.deepEqual(splitFortuneAttribution(twoLineAttr), {
+    quote: "Wisdom comes slowly.",
+    attribution: "-- Anonymous, Collected Sayings",
+  });
+
+  const plain = "Ação, coração, mañana, über, daß — sem autor.";
+  assert.deepEqual(splitFortuneAttribution(plain), {
+    quote: plain,
+    attribution: "",
+  });
+
+  const onlyAttribution = "-- Solo Author";
+  assert.deepEqual(splitFortuneAttribution(onlyAttribution), {
+    quote: "-- Solo Author",
+    attribution: "",
+  });
+});
+
+test("pickHighlightIndices picks up to 2 non-adjacent impactful words across languages", () => {
+  const words = [
+    "Receiving", "a", "million", "dollars", "tax", "free", "will", "make",
+    "you", "feel", "better", "than", "being", "flat", "broke", "and",
+    "having", "a", "stomach", "ache.",
+  ];
+  const picks = pickHighlightIndices(words);
+  assert.equal(picks.size, 2);
+  const sorted = [...picks].sort((a, b) => a - b);
+  assert.ok(sorted[1] - sorted[0] > 1);
+  // Second-half bonus favors "stomach" (idx 18) and "Receiving" (idx 0)
+  assert.equal(picks.has(18), true);
+
+  // Stopwords across EN/PT/ES/DE are skipped
+  const ptWords = ["quando", "sempre", "porque", "coração", "sobre", "sabedoria!"];
+  const ptPicks = pickHighlightIndices(ptWords);
+  assert.deepEqual([...ptPicks].sort((a, b) => a - b), [3, 5]);
+
+  // Explicit highlight overrides match case-insensitively and diacritic-insensitively
+  const override = pickHighlightIndices(["Ação", "gera", "coração."], ["acao", "coracao"]);
+  assert.deepEqual([...override].sort((a, b) => a - b), [0, 2]);
+
+  // Short/stopword-only input yields empty set cleanly
+  assert.equal(pickHighlightIndices(["the", "and", "to", "be"]).size, 0);
 });
 
 test("commandForScene formats cowsay and cowthink commands cleanly", () => {

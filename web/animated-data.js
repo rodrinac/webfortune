@@ -138,6 +138,131 @@ export function pickCaptionLayout(text) {
   return { eligible: false, fontSize: CAPTION_MIN_PX, lines: [], lineHeight: 0 };
 }
 
+const HIGHLIGHT_STOPWORDS = new Set([
+  "the", "and", "that", "this", "with", "from", "have", "your", "will", "make", "than",
+  "into", "about", "there", "their", "would", "could", "should", "when", "what", "which",
+  "para", "como", "mais", "muito", "pode", "pelo", "pela", "isso", "essa", "esse",
+  "este", "esta", "sobre", "entre", "ainda", "sempre", "nunca", "porque", "quando", "quem",
+  "pero", "todo", "toda", "todos", "esos", "esas", "donde", "cuando", "quien", "tiene",
+  "hacer", "puede", "solo", "mucho",
+  "nicht", "eine", "einen", "einem", "einer", "dass", "aber", "oder", "auch", "noch", "nach",
+  "wird", "sind", "sein", "haben", "kann", "wenn", "weil", "mehr", "sehr", "uber", "durch",
+]);
+
+function normalizeHighlightToken(word) {
+  return String(word ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}]/gu, "")
+    .toLowerCase();
+}
+
+/**
+ * Split a verbatim fortune into `{ quote, attribution }` when it ends with a
+ * standard fortune(6) attribution line (`-- Author` or `— Author`), without
+ * normalizing characters in either part.
+ */
+export function splitFortuneAttribution(text) {
+  const normalized = String(text ?? "").replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  while (lines.length > 0 && lines[0].trim() === "") {
+    lines.shift();
+  }
+  if (lines.length < 2) {
+    return { quote: lines.join("\n").trim(), attribution: "" };
+  }
+
+  const isAttributionStart = (line) => /^(?:--|—)\s+\S/.test(line.trim());
+
+  let attrStart = -1;
+  if (isAttributionStart(lines[lines.length - 1])) {
+    attrStart = lines.length - 1;
+  } else if (
+    lines.length >= 3 &&
+    /^\s+/.test(lines[lines.length - 1]) &&
+    isAttributionStart(lines[lines.length - 2])
+  ) {
+    attrStart = lines.length - 2;
+  }
+
+  if (attrStart <= 0) {
+    return { quote: lines.join("\n").trim(), attribution: "" };
+  }
+
+  const quoteLines = lines.slice(0, attrStart);
+  while (quoteLines.length > 0 && quoteLines[quoteLines.length - 1].trim() === "") {
+    quoteLines.pop();
+  }
+  if (quoteLines.length === 0) {
+    return { quote: lines.join("\n").trim(), attribution: "" };
+  }
+
+  const attribution = lines
+    .slice(attrStart)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" ");
+
+  return {
+    quote: quoteLines.join("\n"),
+    attribution,
+  };
+}
+
+/**
+ * Select up to 2 non-adjacent impactful word indices for warm-gold emphasis,
+ * matching the heuristic used by the vertical clip renderer.
+ */
+export function pickHighlightIndices(words, explicitHighlights = null) {
+  if (!Array.isArray(words) || words.length === 0) {
+    return new Set();
+  }
+  if (explicitHighlights && explicitHighlights.length > 0) {
+    const normExplicit = new Set(
+      Array.from(explicitHighlights, (w) => normalizeHighlightToken(w)).filter(Boolean),
+    );
+    const hits = new Set();
+    words.forEach((word, idx) => {
+      const clean = normalizeHighlightToken(word);
+      if (clean && normExplicit.has(clean)) {
+        hits.add(idx);
+      }
+    });
+    if (hits.size > 0) return hits;
+  }
+
+  const scored = [];
+  const midpoint = Math.floor(words.length / 2);
+  words.forEach((word, idx) => {
+    const clean = normalizeHighlightToken(word);
+    if (clean.length < 5 || HIGHLIGHT_STOPWORDS.has(clean)) {
+      return;
+    }
+    const posBonus = idx >= midpoint ? 1.5 : 0;
+    scored.push({ score: clean.length + posBonus, idx });
+  });
+
+  scored.sort((a, b) => b.score - a.score || b.idx - a.idx);
+
+  const chosen = new Set();
+  for (const item of scored) {
+    let adjacent = false;
+    for (const c of chosen) {
+      if (Math.abs(item.idx - c) <= 1) {
+        adjacent = true;
+        break;
+      }
+    }
+    if (adjacent) continue;
+    chosen.add(item.idx);
+    if (chosen.size >= 2) break;
+  }
+  return chosen;
+}
+
 export function commandForScene({ category = "", cow = "default", think = false } = {}) {
   const fortunePart = category ? `fortune ${category}` : "fortune";
   const tool = think ? "cowthink" : "cowsay";
