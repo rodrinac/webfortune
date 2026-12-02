@@ -83,11 +83,84 @@ test("public /animated/ starts with minimal filters on day 1 and renders verbati
   await expect(page.locator("#command-text")).toHaveText(
     "fortune murphy | cowsay -f kangaroo",
   );
+  await expect(page.locator("header #locale")).toHaveText("[DE]");
+  await expect(page.locator("#locale-group")).toHaveCount(0);
+  await expect(page.locator(".filter-bar")).toHaveClass(/\bis-compact\b/);
+  await expect(page.locator("#archive-count")).toBeVisible();
   await expect(page.locator("#date-group")).toBeHidden();
   await expect(page.locator("#cow-group")).toBeHidden();
   await expect(page.locator("#category-group")).toBeHidden();
   await expect(page.locator("#surprise-btn")).toBeHidden();
   await expect(page.locator("#download-still")).toBeEnabled();
+});
+
+test("public /animated/ header language dropdown switches locales with compact codes", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-02",
+      locale: "en",
+      fortuneId: "work-1",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-02",
+      alt: "Bunny holding a certificate.",
+    },
+    {
+      date: "2026-12-02",
+      locale: "pt",
+      fortuneId: "brasil-1",
+      category: "brasil",
+      cow: "fox",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/pt/2026-12-02",
+      alt: "Raposa sorrindo sob um ipê.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-02": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Always keep a backup carrot.",
+      frames: [],
+    },
+    "pt/2026-12-02": {
+      ...scenes[1],
+      version: 1,
+      fortune: "Água mole em pedra dura tanto bate até que fura.",
+      frames: [],
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/animated/?locale=en");
+
+  const trigger = page.locator("header #locale");
+  const menu = page.locator("#locale-menu");
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveText("[EN]");
+  await expect(menu).toBeHidden();
+
+  // Escape closes the dropdown and keeps focus on the trigger.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('[data-locale="pt"]')).toContainText("[PT]");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+
+  // Selecting [PT] switches language, updates URL, and loads the Portuguese scene.
+  await trigger.click();
+  await menu.locator('[data-locale="pt"]').click();
+  await expect(menu).toBeHidden();
+  await expect(trigger).toHaveText("[PT]");
+  await expect(page.locator("#scene-caption")).toHaveText(
+    "Água mole em pedra dura tanto bate até que fura.",
+  );
+  await expect(page).toHaveURL(/locale=pt/);
 });
 
 test("public /animated/ expands growing filters as more daily scenes exist and handles legacy ?fortune= fallback", async ({
