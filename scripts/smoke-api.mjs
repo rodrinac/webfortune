@@ -4,6 +4,7 @@ const base = (process.env.API_URL || "http://127.0.0.1:8080").replace(
   "",
 );
 const origin = process.env.CORS_ORIGIN;
+const corpusLocked = process.env.CORPUS_LOCKED !== "false";
 
 function assertPng(bytes, label) {
   assert.equal(
@@ -115,6 +116,53 @@ assert.equal((await health.json()).status, "ok");
 const healthType = health.headers.get("content-type");
 const healthLength = health.headers.get("content-length");
 const healthCache = health.headers.get("cache-control");
+
+async function assertFailClosed(path) {
+  const response = await fetch(`${base}${path}`, {
+    method: "GET",
+    redirect: "manual",
+    headers: origin ? { Origin: origin } : {},
+    signal: AbortSignal.timeout(20000),
+  });
+  assert.ok(
+    [302, 401, 403, 503].includes(response.status),
+    `GET ${path} must fail closed unauthenticated, got ${response.status}`,
+  );
+}
+
+if (corpusLocked) {
+  const headHealth = await request("/health", 200, "HEAD");
+  assert.equal(headHealth.headers.get("content-type"), healthType);
+  assert.match(headHealth.headers.get("content-type") || "", /application\/json/);
+  if (healthCache !== null) {
+    assert.equal(headHealth.headers.get("cache-control"), healthCache);
+  }
+  assertContentLengthIfPresent(headHealth, healthLength, "HEAD /health");
+
+  const scenesIndex = await request("/scenes/index.json");
+  assert.match(
+    scenesIndex.headers.get("content-type") || "",
+    /application\/json/,
+    "/scenes/index.json content-type",
+  );
+  const scenesPayload = await scenesIndex.json();
+  assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
+  assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
+
+  for (const lockedPath of [
+    "/",
+    "/locales",
+    "/categories",
+    "/cows",
+    "/og.png",
+    "/studio/drafts",
+  ]) {
+    await assertFailClosed(lockedPath);
+  }
+  console.log(`API smoke checks passed (corpus locked): ${base}`);
+  process.exit(0);
+}
+
 const locales = await (await request("/locales")).json();
 assert.deepEqual(
   locales.map(({ id }) => id),
@@ -430,15 +478,7 @@ assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array"
 
 // Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
 // in local dev without Access vars, 401 on the Worker, or 302 at the edge).
-const studioBlocked = await fetch(`${base}/studio/drafts`, {
-  method: "GET",
-  redirect: "manual",
-  headers: origin ? { Origin: origin } : {},
-});
-assert.ok(
-  [302, 401, 403, 503].includes(studioBlocked.status),
-  `GET /studio/drafts must fail closed unauthenticated, got ${studioBlocked.status}`,
-);
+await assertFailClosed("/studio/drafts");
 
 assert.ok(
   requests <= SMOKE_REQUEST_BUDGET,
