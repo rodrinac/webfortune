@@ -231,13 +231,34 @@ jobs:
           WEBFORTUNE_SKIP_WORKER_BUILD: "1"
         run: |
           nix develop --command bash -euo pipefail -c '
-            npm run worker:dev -- --local --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
-            trap "cat wrangler-dev.log; kill %1" EXIT
-            for attempt in $(seq 1 60); do
-              if curl -fsS http://127.0.0.1:8787/health; then break; fi
-              sleep 2
-            done
-            API_URL=http://127.0.0.1:8787 CORS_ORIGIN=https://webfortune.app npm run smoke
+            pid=""
+            cleanup() {
+              if [ -n "$pid" ]; then
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+              fi
+              cat wrangler-dev-*.log 2>/dev/null || true
+            }
+            trap cleanup EXIT
+
+            run_smoke() {
+              local port="$1"
+              local locked="$2"
+              shift 2
+              npm run worker:dev -- --local --port "$port" --ip 127.0.0.1 --persist-to ".wrangler/smoke-${port}" "$@" > "wrangler-dev-${port}.log" 2>&1 &
+              pid=$!
+              for attempt in $(seq 1 60); do
+                if curl -fsS "http://127.0.0.1:${port}/health"; then break; fi
+                sleep 2
+              done
+              CORPUS_LOCKED="$locked" API_URL="http://127.0.0.1:${port}" CORS_ORIGIN=https://webfortune.app npm run smoke
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              pid=""
+            }
+
+            run_smoke 8787 true
+            run_smoke 8788 false --var LOCK_CORPUS_TO_STUDIO:false
           '
 
   # Workers Builds has no Nix. This job runs the deploy command the same way

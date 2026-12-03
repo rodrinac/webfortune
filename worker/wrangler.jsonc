@@ -60,13 +60,10 @@
   ],
   "vars": {
     "CORS_ALLOWED_ORIGINS": "https://webfortune.app,https://rodrinac.github.io",
-    // Staged rollout: keep corpus routes public while `/` still serves the
-    // terminal page. Once Cloudflare Access is configured (set
-    // CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD via Worker secrets/vars) and `/`
-    // cuts over to the animated page, flip LOCK_CORPUS_TO_STUDIO to "true" to
-    // lock down `/`, `/categories`, `/cows`, `/locales`, and `/og.png` to studio
-    // Access identities only.
-    "LOCK_CORPUS_TO_STUDIO": "false"
+    // Corpus endpoints (`/`, `/categories`, `/cows`, `/locales`, `/og.png`)
+    // require Cloudflare Access studio identities; `/health` and `/scenes/*`
+    // remain public.
+    "LOCK_CORPUS_TO_STUDIO": "true"
   },
   "observability": {
     "enabled": true
