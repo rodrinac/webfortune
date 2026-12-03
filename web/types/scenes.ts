@@ -45,3 +45,9 @@ export interface PlayerState {
   hasScene: boolean;
   eligible: boolean;
 }
+
+export interface PlayerTime {
+  elapsedMs: number;
+  durationMs: number;
+  beatIndex: number;
+}

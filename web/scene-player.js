@@ -3,13 +3,16 @@ import {
   EXPORT_WIDTH,
   SAFE_BOTTOM_PX,
   SAFE_INSET_X,
+  SCENE_BEAT_COUNT,
+  SCENE_DURATION_MS,
+  beatIndexAt,
   commandForScene,
   pickCaptionLayout,
   pickHighlightIndices,
   splitFortuneAttribution,
 } from "./animated-data.js";
 
-const DURATION_MS = 10_000;
+const DURATION_MS = SCENE_DURATION_MS;
 const COMMAND_END_MS = 1_300;
 const QUOTE_START_MS = 550;
 const ATTR_DELAY_MS = 100;
@@ -124,12 +127,13 @@ export function detectClientClipMimeType() {
 }
 
 export class ScenePlayer {
-  constructor(canvas, { onStateChange } = {}) {
+  constructor(canvas, { onStateChange, onTimeChange } = {}) {
     this.canvas = canvas;
     this.canvas.width = EXPORT_WIDTH;
     this.canvas.height = EXPORT_HEIGHT;
     this.ctx = canvas.getContext("2d");
     this.onStateChange = onStateChange || (() => {});
+    this.onTimeChange = onTimeChange || (() => {});
 
     this.frames = [];
     this.scene = null;
@@ -154,6 +158,7 @@ export class ScenePlayer {
         this.pause();
         this.elapsedMs = DURATION_MS;
         this.renderAt(DURATION_MS);
+        this.emitTime();
       }
       this.emitState();
     };
@@ -166,6 +171,15 @@ export class ScenePlayer {
       reducedMotion: this.reducedMotion,
       hasScene: Boolean(this.scene),
       eligible: Boolean(this.layout?.eligible),
+    });
+  }
+
+  emitTime() {
+    const beatCount = this.frames.length > 0 ? this.frames.length : SCENE_BEAT_COUNT;
+    this.onTimeChange({
+      elapsedMs: this.elapsedMs,
+      durationMs: DURATION_MS,
+      beatIndex: beatIndexAt(this.elapsedMs, DURATION_MS, beatCount),
     });
   }
 
@@ -201,6 +215,7 @@ export class ScenePlayer {
       this.elapsedMs = 0;
       this.renderAt(0);
     }
+    this.emitTime();
     this.emitState();
   }
 
@@ -348,6 +363,7 @@ export class ScenePlayer {
         this.elapsedMs = this.elapsedMs % DURATION_MS;
       }
       this.renderAt(this.elapsedMs);
+      this.emitTime();
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -368,6 +384,25 @@ export class ScenePlayer {
   togglePlay() {
     if (this.playing) this.pause();
     else this.play();
+  }
+
+  seek(timeMs) {
+    if (!this.scene || this.reducedMotion) return;
+    this.elapsedMs = clamp(Number(timeMs) || 0, 0, DURATION_MS);
+    this.lastTick = performance.now();
+    this.renderAt(this.elapsedMs);
+    this.emitTime();
+  }
+
+  restart() {
+    if (!this.scene || this.reducedMotion) return;
+    this.elapsedMs = 0;
+    this.lastTick = performance.now();
+    this.renderAt(0);
+    this.emitTime();
+    if (!this.playing) {
+      this.play();
+    }
   }
 
   renderStill() {
@@ -709,9 +744,11 @@ export class ScenePlayer {
     });
     if (wasPlaying) {
       this.elapsedMs = savedElapsed;
+      this.emitTime();
       this.play();
     } else {
       this.renderAt(savedElapsed);
+      this.emitTime();
     }
     return blob;
   }
@@ -774,9 +811,11 @@ export class ScenePlayer {
     this.reducedMotion = prevReduced;
     this.elapsedMs = savedElapsed;
     if (wasPlaying && !this.reducedMotion) {
+      this.emitTime();
       this.play();
     } else {
       this.renderAt(this.reducedMotion ? DURATION_MS : savedElapsed);
+      this.emitTime();
     }
     return {
       blob,

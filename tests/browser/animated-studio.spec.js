@@ -267,7 +267,106 @@ test("public /animated/ respects prefers-reduced-motion", async ({ page }) => {
     "Good things come to those who moo.",
   );
   await expect(page.locator("#play-toggle")).toBeDisabled();
+  await expect(page.locator("#stage-toggle")).toBeDisabled();
+  await expect(page.locator("#replay-scene")).toBeDisabled();
+  await expect(page.locator("#scene-scrubber")).toBeDisabled();
+  await expect(page.locator("#beat-btn-1")).toBeDisabled();
   await expect(page.locator("#scene-status")).toContainText("Motion is off");
+});
+
+test("public /animated/ supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-02",
+      locale: "en",
+      fortuneId: "work-1",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-02",
+      alt: "Bunny holding a certificate.",
+    },
+    {
+      date: "2026-12-01",
+      locale: "en",
+      fortuneId: "art-1",
+      category: "art",
+      cow: "default",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-01",
+      alt: "Cow painting a sunset.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-02": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Always keep a backup carrot.",
+      frames: [],
+    },
+    "en/2026-12-01": {
+      ...scenes[1],
+      version: 1,
+      fortune: "Good things come to those who moo.",
+      frames: [],
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/animated/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(page.locator("#stage-controls")).toBeVisible();
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+
+  // Clicking the stage pauses playback; clicking again resumes.
+  await page.locator("#stage-toggle").click();
+  await expect(page.locator("#play-label")).toHaveText("Play");
+
+  // Jumping to Beat 3 seeks to 5000 ms (0:05 / 0:10) and marks beat 3 pressed.
+  await page.locator("#beat-btn-3").click();
+  await expect(page.locator("#beat-btn-3")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#beat-btn-1")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#scene-time")).toHaveText("0:05 / 0:10");
+  await expect(page.locator("#scene-scrubber")).toHaveValue("5000");
+
+  // Scrubbing the range input seeks directly to beat 4 (0:08 / 0:10).
+  await page.locator("#scene-scrubber").fill("8000");
+  await expect(page.locator("#beat-btn-4")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#scene-time")).toHaveText("0:08 / 0:10");
+
+  // Replay restarts from 0:00 and resumes playback.
+  await page.locator("#replay-scene").click();
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await expect(page.locator("#beat-btn-1")).toHaveAttribute("aria-pressed", "true");
+
+  // Blur focused button so global keyboard shortcuts handle Space, 2, R, and ArrowLeft/ArrowRight.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+
+  await page.keyboard.press("Space");
+  await expect(page.locator("#play-label")).toHaveText("Play");
+
+  await page.keyboard.press("2");
+  await expect(page.locator("#beat-btn-2")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#scene-time")).toHaveText("0:02 / 0:10");
+
+  await page.keyboard.press("r");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await expect(page.locator("#beat-btn-1")).toHaveAttribute("aria-pressed", "true");
+
+  // ArrowLeft / ArrowRight step between archive dates.
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#scene-caption")).toHaveText("Good things come to those who moo.");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
 });
 
 test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes", async ({

@@ -1,4 +1,6 @@
 export const SHORT_FORTUNE_MAX_BYTES = 160;
+export const SCENE_DURATION_MS = 10_000;
+export const SCENE_BEAT_COUNT = 4;
 export const EXPORT_WIDTH = 1080;
 export const EXPORT_HEIGHT = 1920;
 export const CAPTION_MIN_PX = 64;
@@ -440,4 +442,45 @@ export function resolveStudioApiBase(configuredBase, hostname = "") {
     return "/studio/api";
   }
   return String(configuredBase || "/api").replace(/\/$/, "");
+}
+
+/**
+ * Return the 1-based beat index (1..beatCount) active at `elapsedMs`.
+ */
+export function beatIndexAt(
+  elapsedMs,
+  durationMs = SCENE_DURATION_MS,
+  beatCount = SCENE_BEAT_COUNT,
+) {
+  const count = Math.max(1, Math.floor(Number(beatCount) || SCENE_BEAT_COUNT));
+  const duration = Math.max(1, Number(durationMs) || SCENE_DURATION_MS);
+  const clamped = Math.max(0, Math.min(duration, Number(elapsedMs) || 0));
+  const raw = Math.floor((clamped / duration) * count) + 1;
+  return Math.max(1, Math.min(count, raw));
+}
+
+/**
+ * Return the starting timestamp (ms) for a 1-based beat number.
+ */
+export function beatStartMs(
+  beatNumber,
+  durationMs = SCENE_DURATION_MS,
+  beatCount = SCENE_BEAT_COUNT,
+) {
+  const count = Math.max(1, Math.floor(Number(beatCount) || SCENE_BEAT_COUNT));
+  const duration = Math.max(1, Number(durationMs) || SCENE_DURATION_MS);
+  const clampedBeat = Math.max(1, Math.min(count, Math.floor(Number(beatNumber) || 1)));
+  return Math.round(((clampedBeat - 1) * duration) / count);
+}
+
+/**
+ * Format milliseconds as `M:SS` clamped to `[0, durationMs]`.
+ */
+export function formatPlaybackTime(elapsedMs, durationMs = SCENE_DURATION_MS) {
+  const duration = Math.max(0, Number(durationMs) || 0);
+  const clamped = Math.max(0, Math.min(duration, Number(elapsedMs) || 0));
+  const totalSeconds = Math.floor(clamped / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
