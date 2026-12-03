@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Pause,
   Play,
+  RotateCcw,
   Share,
   Shuffle,
 } from "lucide-react";
@@ -24,16 +25,21 @@ import {
   track,
 } from "../analytics.js";
 import {
+  SCENE_BEAT_COUNT,
+  SCENE_DURATION_MS,
   SUPPORTED_LOCALES,
+  beatStartMs,
   buildAnimatedQuery,
   commandForScene,
   filterPublishedScenes,
+  formatPlaybackTime,
   readAnimatedParams,
   selectActiveScene,
   utcToday,
 } from "../animated-data.js";
 import type {
   PlayerState,
+  PlayerTime,
   SceneIndexEntry,
   SceneManifest,
   SceneSelection,
@@ -69,6 +75,10 @@ interface LocaleCopy {
   surprise: string;
   play: string;
   pause: string;
+  replay: string;
+  timeline: string;
+  beatsLabel: string;
+  beat: (n: number) => string;
   still: string;
   downloadStill: string;
   downloadClip: string;
@@ -107,6 +117,10 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     surprise: "Surprise me",
     play: "Play",
     pause: "Pause",
+    replay: "Replay",
+    timeline: "Scene timeline",
+    beatsLabel: "Beats",
+    beat: (n) => `Beat ${n} of ${SCENE_BEAT_COUNT}`,
     still: "Still image",
     downloadStill: "Download image",
     downloadClip: "Download clip",
@@ -145,6 +159,10 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     surprise: "Zufallsszene",
     play: "Abspielen",
     pause: "Pause",
+    replay: "Neu starten",
+    timeline: "Szenen-Zeitleiste",
+    beatsLabel: "Szenen",
+    beat: (n) => `Szene ${n} von ${SCENE_BEAT_COUNT}`,
     still: "Standbild",
     downloadStill: "Bild herunterladen",
     downloadClip: "Clip herunterladen",
@@ -182,6 +200,10 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     surprise: "Sorpréndeme",
     play: "Reproducir",
     pause: "Pausa",
+    replay: "Repetir",
+    timeline: "Línea de tiempo",
+    beatsLabel: "Escenas",
+    beat: (n) => `Escena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagen fija",
     downloadStill: "Descargar imagen",
     downloadClip: "Descargar clip",
@@ -219,6 +241,10 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     surprise: "Surpreenda-me",
     play: "Reproduzir",
     pause: "Pausar",
+    replay: "Repetir",
+    timeline: "Linha do tempo",
+    beatsLabel: "Cenas",
+    beat: (n) => `Cena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagem estática",
     downloadStill: "Baixar imagem",
     downloadClip: "Baixar clipe",
@@ -267,8 +293,11 @@ function triggerDownload(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const BEAT_NUMBERS = [1, 2, 3, 4] as const;
+
 export default function AnimatedApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrubberRef = useRef<HTMLInputElement | null>(null);
   const playerRef = useRef<ScenePlayer | null>(null);
   const loadSeqRef = useRef(0);
 
@@ -286,6 +315,8 @@ export default function AnimatedApp() {
   const [activeManifest, setActiveManifest] = useState<SceneManifest | null>(null);
   const [playing, setPlaying] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [playbackSec, setPlaybackSec] = useState(0);
+  const [activeBeat, setActiveBeat] = useState(1);
   const [clipSupported, setClipSupported] = useState(false);
   const [buildingClip, setBuildingClip] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
@@ -411,6 +442,14 @@ export default function AnimatedApp() {
             setStatusMessage(locCopy.reduced);
             setStatusError(false);
           }
+        },
+        onTimeChange: ({ elapsedMs, beatIndex }: PlayerTime) => {
+          if (scrubberRef.current) {
+            scrubberRef.current.value = String(Math.round(elapsedMs));
+          }
+          const sec = Math.floor(Math.max(0, Math.min(SCENE_DURATION_MS, elapsedMs)) / 1000);
+          setPlaybackSec((prev) => (prev === sec ? prev : sec));
+          setActiveBeat((prev) => (prev === beatIndex ? prev : beatIndex));
         },
       });
       playerRef.current = player;
@@ -612,7 +651,108 @@ export default function AnimatedApp() {
     }
   };
 
+  const handleTogglePlay = useCallback(() => {
+    if (reducedMotion || !activeManifest) return;
+    playerRef.current?.togglePlay();
+    if (playerRef.current?.playing) {
+      trackSceneEvent("scene_play", { result: "played" });
+    }
+  }, [activeManifest, reducedMotion, trackSceneEvent]);
+
+  const handleReplay = useCallback(() => {
+    if (reducedMotion || !activeManifest) return;
+    playerRef.current?.restart();
+    trackSceneEvent("scene_play", { result: "replayed" });
+  }, [activeManifest, reducedMotion, trackSceneEvent]);
+
+  const handleJumpBeat = useCallback(
+    (beat: number) => {
+      if (reducedMotion || !activeManifest) return;
+      playerRef.current?.seek(beatStartMs(beat, SCENE_DURATION_MS, SCENE_BEAT_COUNT));
+    },
+    [activeManifest, reducedMotion],
+  );
+
+  const handleScrub = useCallback(
+    (event: ChangeEvent<HTMLInputElement>) => {
+      if (reducedMotion || !activeManifest) return;
+      playerRef.current?.seek(Number(event.target.value));
+    },
+    [activeManifest, reducedMotion],
+  );
+
+  useEffect(() => {
+    const handleShortcutKey = (event: KeyboardEvent) => {
+      if (localeMenuOpen || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "SELECT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "BUTTON" ||
+          target.tagName === "A" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (event.key === " " || event.key === "k" || event.key === "K") {
+        if (!activeManifest || reducedMotion) return;
+        event.preventDefault();
+        handleTogglePlay();
+        return;
+      }
+      if (event.key === "r" || event.key === "R") {
+        if (!activeManifest || reducedMotion) return;
+        event.preventDefault();
+        handleReplay();
+        return;
+      }
+      if (event.key >= "1" && event.key <= "4") {
+        if (!activeManifest || reducedMotion) return;
+        event.preventDefault();
+        handleJumpBeat(Number(event.key));
+        return;
+      }
+      if (event.key === "ArrowLeft" && selection.prevScene) {
+        event.preventDefault();
+        const prevDate = selection.prevScene.date;
+        setFilterState((prev) => ({
+          ...prev,
+          date: prevDate,
+          fortune: "",
+          reason: "archive",
+        }));
+        return;
+      }
+      if (event.key === "ArrowRight" && selection.nextScene) {
+        event.preventDefault();
+        const nextDate = selection.nextScene.date;
+        setFilterState((prev) => ({
+          ...prev,
+          date: nextDate,
+          fortune: "",
+          reason: "archive",
+        }));
+      }
+    };
+    window.addEventListener("keydown", handleShortcutKey);
+    return () => window.removeEventListener("keydown", handleShortcutKey);
+  }, [
+    activeManifest,
+    handleJumpBeat,
+    handleReplay,
+    handleTogglePlay,
+    localeMenuOpen,
+    reducedMotion,
+    selection.nextScene,
+    selection.prevScene,
+  ]);
+
   const { filters } = selection;
+  const playbackDisabled = reducedMotion || !activeManifest;
+  const formattedTime = `${formatPlaybackTime(playbackSec * 1000)} / ${formatPlaybackTime(SCENE_DURATION_MS)}`;
   const hasArchiveFilters =
     filters.showDateFilter ||
     filters.showCowFilter ||
@@ -921,11 +1061,75 @@ export default function AnimatedApp() {
                 role="img"
                 aria-label={activeManifest?.alt || copy.headline}
               />
+              <button
+                type="button"
+                id="stage-toggle"
+                className="stage-hit-area"
+                aria-label={playing ? copy.pause : copy.play}
+                disabled={playbackDisabled}
+                hidden={!activeEntry}
+                onClick={handleTogglePlay}
+              />
               <div className="stage-empty" id="stage-empty" hidden={Boolean(activeEntry)}>
                 <span className="stage-empty-cow" aria-hidden="true">
                   (oo)
                 </span>
                 <p id="stage-empty-text">{copy.empty}</p>
+              </div>
+            </div>
+
+            <div className="stage-controls" id="stage-controls" hidden={!activeEntry}>
+              <div className="stage-scrubber-row">
+                <button
+                  type="button"
+                  id="replay-scene"
+                  className="stage-replay-btn"
+                  aria-label={copy.replay}
+                  title={copy.replay}
+                  disabled={playbackDisabled}
+                  onClick={handleReplay}
+                >
+                  <RotateCcw aria-hidden="true" />
+                </button>
+                <input
+                  ref={scrubberRef}
+                  id="scene-scrubber"
+                  className="stage-scrubber"
+                  type="range"
+                  min={0}
+                  max={SCENE_DURATION_MS}
+                  step={100}
+                  defaultValue={0}
+                  disabled={playbackDisabled}
+                  aria-label={copy.timeline}
+                  aria-valuetext={`${formattedTime} · ${copy.beat(activeBeat)}`}
+                  onChange={handleScrub}
+                />
+                <span id="scene-time" className="stage-time" aria-live="off">
+                  {formattedTime}
+                </span>
+              </div>
+              <div className="stage-beats-row">
+                <span className="stage-beats-label" id="beats-label">
+                  {copy.beatsLabel}
+                </span>
+                <div className="beat-pills" role="group" aria-labelledby="beats-label">
+                  {BEAT_NUMBERS.map((beat) => (
+                    <button
+                      key={beat}
+                      type="button"
+                      id={`beat-btn-${beat}`}
+                      className="beat-pill"
+                      data-beat={beat}
+                      aria-label={copy.beat(beat)}
+                      aria-pressed={!playbackDisabled && activeBeat === beat}
+                      disabled={playbackDisabled}
+                      onClick={() => handleJumpBeat(beat)}
+                    >
+                      {beat}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -968,13 +1172,8 @@ export default function AnimatedApp() {
                 data-variant="default"
                 type="button"
                 id="play-toggle"
-                disabled={reducedMotion || !activeManifest}
-                onClick={() => {
-                  playerRef.current?.togglePlay();
-                  if (playerRef.current?.playing) {
-                    trackSceneEvent("scene_play", { result: "played" });
-                  }
-                }}
+                disabled={playbackDisabled}
+                onClick={handleTogglePlay}
               >
                 {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
                 <span id="play-label">
@@ -1036,6 +1235,20 @@ export default function AnimatedApp() {
               aria-live="polite"
             >
               {statusMessage}
+            </p>
+            <p className="animated-shortcuts" id="animated-shortcuts" hidden={playbackDisabled}>
+              <kbd data-slot="kbd">Space</kbd> {copy.play}/{copy.pause}
+              {" · "}
+              <kbd data-slot="kbd">R</kbd> {copy.replay}
+              {" · "}
+              <kbd data-slot="kbd">1</kbd>–<kbd data-slot="kbd">4</kbd> {copy.beatsLabel}
+              {filters.showDateFilter ? (
+                <>
+                  {" · "}
+                  <kbd data-slot="kbd">←</kbd>
+                  <kbd data-slot="kbd">→</kbd> {copy.date}
+                </>
+              ) : null}
             </p>
           </div>
         </section>

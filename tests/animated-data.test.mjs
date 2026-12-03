@@ -8,10 +8,14 @@ import { fileURLToPath } from "node:url";
 
 import {
   CAPTION_MIN_PX,
+  SCENE_DURATION_MS,
+  beatIndexAt,
+  beatStartMs,
   buildAnimatedQuery,
   commandForScene,
   deriveGrowingFilters,
   filterPublishedScenes,
+  formatPlaybackTime,
   isShortFortuneEligible,
   pickCaptionLayout,
   pickHighlightIndices,
@@ -245,6 +249,32 @@ test("animated query params round-trip cleanly and reject invalid values", () =>
     category: "",
     fortune: "",
   });
+});
+
+test("playback timeline helpers map timestamps to beats and formatted labels", () => {
+  assert.equal(SCENE_DURATION_MS, 10_000);
+  assert.equal(beatIndexAt(-500), 1);
+  assert.equal(beatIndexAt(0), 1);
+  assert.equal(beatIndexAt(2499), 1);
+  assert.equal(beatIndexAt(2500), 2);
+  assert.equal(beatIndexAt(5000), 3);
+  assert.equal(beatIndexAt(7500), 4);
+  assert.equal(beatIndexAt(10_000), 4);
+  assert.equal(beatIndexAt(15_000), 4);
+
+  assert.equal(beatStartMs(1), 0);
+  assert.equal(beatStartMs(2), 2500);
+  assert.equal(beatStartMs(3), 5000);
+  assert.equal(beatStartMs(4), 7500);
+  assert.equal(beatStartMs(0), 0);
+  assert.equal(beatStartMs(9), 7500);
+
+  assert.equal(formatPlaybackTime(-100), "0:00");
+  assert.equal(formatPlaybackTime(0), "0:00");
+  assert.equal(formatPlaybackTime(2500), "0:02");
+  assert.equal(formatPlaybackTime(9999), "0:09");
+  assert.equal(formatPlaybackTime(10_000), "0:10");
+  assert.equal(formatPlaybackTime(15_000), "0:10");
 });
 
 test("resolveStudioApiBase uses same-origin /studio/api on production hosts", () => {
