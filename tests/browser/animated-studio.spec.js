@@ -35,7 +35,7 @@ async function mockAnimatedScenes(page, scenes, manifests) {
   });
 }
 
-test("public /animated/ starts with minimal filters on day 1 and renders verbatim ß caption", async ({
+test("default home / serves animated page with minimal day-1 filters, verbatim ß caption, and no public terminal", async ({
   page,
 }) => {
   const scenes = [
@@ -73,7 +73,7 @@ test("public /animated/ starts with minimal filters on day 1 and renders verbati
   };
 
   await mockAnimatedScenes(page, scenes, manifests);
-  const response = await page.goto("/animated/?locale=de");
+  const response = await page.goto("/?locale=de");
   expect(response?.status()).toBe(200);
   const csp = response?.headers()["content-security-policy"] || "";
   expect(csp).toContain("style-src 'self'");
@@ -83,6 +83,8 @@ test("public /animated/ starts with minimal filters on day 1 and renders verbati
   await expect(page.locator("#command-text")).toHaveText(
     "fortune murphy | cowsay -f kangaroo",
   );
+  await expect(page.locator("#cow")).toHaveCount(0);
+  await expect(page.locator("#studio-cow")).toHaveCount(0);
   await expect(page.locator("header #locale")).toHaveText("[DE]");
   await expect(page.locator("#locale-group")).toHaveCount(0);
   await expect(page.locator(".filter-bar")).toHaveClass(/\bis-compact\b/);
@@ -92,9 +94,12 @@ test("public /animated/ starts with minimal filters on day 1 and renders verbati
   await expect(page.locator("#category-group")).toBeHidden();
   await expect(page.locator("#surprise-btn")).toBeHidden();
   await expect(page.locator("#download-still")).toBeEnabled();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
 });
 
-test("public /animated/ header language dropdown switches locales with compact codes", async ({
+test("default home / header language dropdown switches locales and localizes metadata", async ({
   page,
 }) => {
   const scenes = [
@@ -137,7 +142,7 @@ test("public /animated/ header language dropdown switches locales with compact c
   };
 
   await mockAnimatedScenes(page, scenes, manifests);
-  await page.goto("/animated/?locale=en");
+  await page.goto("/?locale=en");
 
   const trigger = page.locator("header #locale");
   const menu = page.locator("#locale-menu");
@@ -152,7 +157,7 @@ test("public /animated/ header language dropdown switches locales with compact c
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
-  // Selecting [PT] switches language, updates URL, and loads the Portuguese scene.
+  // Selecting [PT] switches language, updates URL, localizes metadata, and loads the Portuguese scene.
   await trigger.click();
   await menu.locator('[data-locale="pt"]').click();
   await expect(menu).toBeHidden();
@@ -160,10 +165,61 @@ test("public /animated/ header language dropdown switches locales with compact c
   await expect(page.locator("#scene-caption")).toHaveText(
     "Água mole em pedra dura tanto bate até que fura.",
   );
-  await expect(page).toHaveURL(/locale=pt/);
+  await expect(page).toHaveURL(/\/\?locale=pt/);
+  await expect(page.locator("html")).toHaveAttribute("lang", "pt");
+  await expect(page).toHaveTitle("webfortune — fortuna animada diária");
+  await expect(page.locator('meta[property="og:locale"]')).toHaveAttribute("content", "pt_BR");
 });
 
-test("public /animated/ expands growing filters as more daily scenes exist and handles legacy ?fortune= fallback", async ({
+test("/animated/ alias remains compatible and links back to canonical /", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__copiedShareUrl = "";
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => {
+          window.__copiedShareUrl = text;
+        },
+      },
+    });
+  });
+
+  const scenes = [
+    {
+      date: "2026-12-02",
+      locale: "en",
+      fortuneId: "work-1",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-02",
+      alt: "Bunny holding a certificate.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-02": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Always keep a backup carrot.",
+      frames: [],
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/animated/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(page.locator("header .brand")).toHaveAttribute("href", "/");
+
+  await page.locator("#share-scene").click();
+  await expect
+    .poll(() => page.evaluate(() => window.__copiedShareUrl))
+    .toMatch(/\/(?:\?locale=en&date=2026-12-02)$/);
+  expect(await page.evaluate(() => window.__copiedShareUrl)).not.toContain("/animated/");
+});
+
+test("default home / expands growing filters as more daily scenes exist and handles legacy ?fortune= fallback", async ({
   page,
 }) => {
   const scenes = [
@@ -223,7 +279,7 @@ test("public /animated/ expands growing filters as more daily scenes exist and h
   };
 
   await mockAnimatedScenes(page, scenes, manifests);
-  await page.goto("/animated/?locale=de&fortune=unillustrated-99");
+  await page.goto("/?locale=de&fortune=unillustrated-99");
 
   await expect(page.locator("#legacy-notice")).toBeVisible();
   await expect(page.locator("#date-group")).toBeVisible();
@@ -238,7 +294,7 @@ test("public /animated/ expands growing filters as more daily scenes exist and h
   await expect(page.locator("#meta-cow")).toHaveText("duck");
 });
 
-test("public /animated/ respects prefers-reduced-motion", async ({ page }) => {
+test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const scenes = [
     {
@@ -262,7 +318,7 @@ test("public /animated/ respects prefers-reduced-motion", async ({ page }) => {
     },
   };
   await mockAnimatedScenes(page, scenes, manifests);
-  await page.goto("/animated/?locale=en");
+  await page.goto("/?locale=en");
   await expect(page.locator("#scene-caption")).toHaveText(
     "Good things come to those who moo.",
   );
@@ -274,7 +330,7 @@ test("public /animated/ respects prefers-reduced-motion", async ({ page }) => {
   await expect(page.locator("#scene-status")).toContainText("Motion is off");
 });
 
-test("public /animated/ supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
+test("default home / supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
   page,
 }) => {
   const scenes = [
@@ -317,7 +373,7 @@ test("public /animated/ supports timeline scrubber, beat jumps, replay, stage cl
   };
 
   await mockAnimatedScenes(page, scenes, manifests);
-  await page.goto("/animated/?locale=en");
+  await page.goto("/?locale=en");
   await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
   await expect(page.locator("#stage-controls")).toBeVisible();
   await expect(page.locator("#play-label")).toHaveText("Pause");
@@ -367,6 +423,70 @@ test("public /animated/ supports timeline scrubber, beat jumps, replay, stage cl
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
   await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
+});
+
+test("private /studio/ hosts the full-corpus terminal core safely and links to public home", async ({
+  page,
+}) => {
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^\/api/, "");
+
+    if (path === "/categories") {
+      return route.fulfill({ json: ["computers", "wisdom"] });
+    }
+    if (path === "/cows") {
+      return route.fulfill({ json: ["default", "dragon"] });
+    }
+    if (path === "/cows/dragon") {
+      const think = url.searchParams.get("think") === "true";
+      return route.fulfill({
+        contentType: "text/plain",
+        body: think ? "  o\n   o dragon" : "  \\\n   \\ dragon",
+      });
+    }
+    if (path === "/" || path === "") {
+      const cat = url.searchParams.get("category") || "";
+      if (cat === "computers") {
+        return route.fulfill({
+          contentType: "text/plain",
+          headers: { "x-fortune-id": "computers-7" },
+          body: "<img src=x onerror=alert(1)>",
+        });
+      }
+      return route.fulfill({
+        contentType: "text/plain",
+        headers: { "x-fortune-id": "wisdom-1" },
+        body: "A quiet cow thinks twice.",
+      });
+    }
+    if (path === "/studio/drafts" && req.method() === "GET") {
+      return route.fulfill({ json: { drafts: [] } });
+    }
+    if (path === "/studio/beats" && req.method() === "POST") {
+      return route.fulfill({ status: 404, json: { error: "disabled in test" } });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+
+  await page.goto("/studio/");
+  await expect(page.locator("header .source-link")).toHaveAttribute("href", "../");
+  await expect(page.locator("#studio-cow")).toContainText("A quiet cow thinks twice.");
+  await expect(page.locator("#studio-command")).toHaveText("$ fortune | cowsay");
+
+  await page.locator("#cow-style").selectOption("dragon");
+  await expect(page.locator("#studio-cow")).toContainText("dragon");
+  await expect(page.locator("#studio-command")).toHaveText("$ fortune | cowsay -f dragon");
+
+  await page.locator("#think-toggle").click();
+  await expect(page.locator("#think-toggle")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#studio-command")).toHaveText("$ fortune | cowthink -f dragon");
+
+  await page.locator("#category").selectOption("computers");
+  await expect(page.locator("#studio-fortune-id")).toHaveText("computers-7");
+  await expect(page.locator("#studio-cow")).toContainText("<img src=x onerror=alert(1)>");
+  await expect(page.locator("#studio-cow img")).toHaveCount(0);
 });
 
 test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes", async ({

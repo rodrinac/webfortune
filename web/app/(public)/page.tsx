@@ -1,5 +1,5 @@
-import TerminalApp from "../../components/TerminalApp";
+import AnimatedApp from "../../components/AnimatedApp";
 
 export default function HomePage() {
-  return <TerminalApp />;
+  return <AnimatedApp />;
 }

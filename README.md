@@ -12,7 +12,7 @@ Production: [webfortune.app](https://webfortune.app/)
 | Español | Português |
 | ![Spanish fortune](docs/screenshots/webfortune-es.png) | ![Portuguese fortune](docs/screenshots/webfortune-pt.png) |
 
-The browser renders fortunes in a responsive cowsay-style ASCII bubble, with cow, category, and length choices, Fortune of the day and Thought bubble switches, copy and native share buttons, keyboard shortcuts, and accessible loading/error states. Fortune text is always rendered as text, never HTML.
+The public home page at [webfortune.app](https://webfortune.app/) (also reachable at `/animated/`) showcases one curated daily animated fortune per language (`en`, `de`, `es`, `pt`) with playback controls, still/clip downloads, sharing, and reduced-motion accessibility. The full-corpus cowsay/cowthink terminal browser lives in the private `/studio/` panel alongside beat-sheet generation and daily scene publishing. Fortune text is always rendered as text, never HTML.
 
 ## Local development
 

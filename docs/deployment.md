@@ -49,16 +49,16 @@ Enabling the routes sends every request for the site, including scripts and styl
 
 References: [Cloudflare Workers](https://developers.cloudflare.com/workers/), [Wrangler](https://developers.cloudflare.com/workers/wrangler/), [GitHub Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
 
-## Animated fortunes, R2 storage, and private studio (staged rollout)
+## Animated fortunes, R2 storage, and private studio
 
-The site currently ships three Next.js App Router static routes (exported into `dist/`):
+The site ships three Next.js App Router static routes (exported into `dist/`):
 
-- `/` — existing simulated terminal page (kept live during the staged rollout).
-- `/animated/` — new public daily animated fortune player and growing archive.
-- `/studio/` — private terminal core plus beat-sheet, draft upload/review, and daily publish panel (`noindex, nofollow`, zero analytics).
+- `/` — default public daily animated fortune player and growing archive.
+- `/animated/` — backwards-compatible alias serving the same daily animated fortune player.
+- `/studio/` — private terminal core (full corpus browser) plus beat-sheet, draft upload/review, and daily publish panel (`noindex, nofollow`, zero analytics).
 
-Production activation status and remaining cutover steps:
+Production setup and optional API lockdown:
 
 1. **R2 storage (`SCENES`) and Workers AI (`AI`):** Bound in `worker/wrangler.jsonc` (`SCENES` → `webfortune-scenes`; `AI` → Cloudflare Workers AI for `/studio/beats` and one-shot `/studio/prefill` beat-sheet generation using `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, overrideable via `BEATS_MODEL` and capped by `BEATS_RATE_LIMITER`). Public `/scenes/index.json` and `/scenes/v1/*` read published scenes (`date <= today UTC`); authenticated `/studio/scenes/index.json` returns the unfiltered `no-store` index for automation/idempotency, and `/studio/drafts*` read/write drafts and promote published scenes.
 2. **Cloudflare Access secrets:** Set `CF_ACCESS_TEAM_DOMAIN` (e.g. `webfortune.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the Access application AUD tag) as Worker **Secrets** so deploys never overwrite them, protecting `webfortune.app/studio*` and `api.webfortune.app/studio*`. The studio UI talks to the Worker over same-origin `webfortune.app/studio/api/*`, so the Access session cookie works without cross-origin CORS configuration.
-3. **Final cutover (after seeding initial daily scenes via `/studio/`):** Swap `/` to the animated page, extend Cloudflare Access to cover the corpus API routes (keeping `/health` and `/scenes/*` bypassed), and set `"LOCK_CORPUS_TO_STUDIO": "true"` in `worker/wrangler.jsonc`.
+3. **Optional corpus API lockdown:** To restrict corpus API routes to Studio identities only, extend Cloudflare Access to cover the corpus API routes (keeping `/health` and `/scenes/*` bypassed) and set `"LOCK_CORPUS_TO_STUDIO": "true"` in `worker/wrangler.jsonc`.

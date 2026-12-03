@@ -31,56 +31,58 @@ async function listCssFiles(dir) {
   return files;
 }
 
-async function mockFortuneApi(page) {
-  await page.route("**/api/**", async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname.endsWith("/locales")) {
-      return route.fulfill({ json: [{ id: "en", name: "English" }] });
-    }
-    if (url.pathname.endsWith("/categories")) {
-      return route.fulfill({ json: ["computers"] });
-    }
-    if (url.pathname.endsWith("/cows")) {
-      return route.fulfill({ json: ["default"] });
-    }
-    return route.fulfill({
-      contentType: "text/plain",
-      headers: { "x-fortune-id": "csp-test-1" },
-      body: "Self-hosted fonts keep the pasture quiet.",
-    });
-  });
-}
+// Valid tiny 1x1 JPEG bytes (SOI + APP0 + DQT + SOF0 + DHT + SOS + EOI).
+const TINY_JPEG = Buffer.from(
+  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
+  "base64",
+);
 
-async function mockClipboardImage(page) {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: async () => {},
-        write: async (items) => {
-          const item = items[0];
-          const type = item.types[0];
-          window.__copiedScreenshotType = type;
-          window.__copiedScreenshotBlob = item.data[type];
+async function mockAnimatedApi(page) {
+  const scene = {
+    date: "2026-12-01",
+    locale: "en",
+    fortuneId: "csp-test-1",
+    category: "computers",
+    cow: "default",
+    think: false,
+    styleVersion: "v1",
+    assetPrefix: "scenes/v1/en/2026-12-01",
+    alt: "Illustrated cow standing in a quiet pasture.",
+  };
+  await page.route("**/api/scenes/**", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/scenes/index.json")) {
+      return route.fulfill({ json: { version: 1, scenes: [scene] } });
+    }
+    if (url.pathname.endsWith("/manifest.json")) {
+      return route.fulfill({
+        json: {
+          ...scene,
+          version: 1,
+          fortune: "Self-hosted fonts keep the pasture quiet.",
+          frames: [1, 2, 3, 4].map((index) => ({
+            index,
+            file: `frame-${index}.jpg`,
+            bytes: TINY_JPEG.length,
+          })),
         },
-      },
-    });
-    Object.defineProperty(window, "ClipboardItem", {
-      configurable: true,
-      value: class {
-        constructor(data) {
-          this.types = Object.keys(data);
-          this.data = data;
-        }
-      },
-    });
+      });
+    }
+    if (/\/frame-[1-4]\.jpg$/.test(url.pathname)) {
+      return route.fulfill({
+        status: 200,
+        contentType: "image/jpeg",
+        body: TINY_JPEG,
+      });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
   });
 }
 
 test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses framing", async ({
   page,
 }) => {
-  await mockFortuneApi(page);
+  await mockAnimatedApi(page);
   const response = await page.goto("/");
   expect(response).toBeTruthy();
   const headers = response.headers();
@@ -108,11 +110,10 @@ test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses
   expect(headers["cross-origin-resource-policy"]).toBe("same-origin");
 });
 
-test("production build self-hosts fonts with no Google Fonts requests and passes copy-screenshot under strict CSP", async ({
+test("production build self-hosts fonts with no Google Fonts requests and passes image download under strict CSP", async ({
   page,
 }) => {
-  await mockFortuneApi(page);
-  await mockClipboardImage(page);
+  await mockAnimatedApi(page);
 
   const externalFontRequests = [];
   const fontResponses = [];
@@ -131,9 +132,8 @@ test("production build self-hosts fonts with no Google Fonts requests and passes
     }
   });
 
-  await page.goto("/");
-  await expect(page.locator("#cow")).toContainText("(oo)");
-  await expect(page.locator("#fortune-text")).toHaveText(
+  await page.goto("/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText(
     "Self-hosted fonts keep the pasture quiet.",
   );
 
@@ -157,10 +157,10 @@ test("production build self-hosts fonts with no Google Fonts requests and passes
   expect(loadedFamilies).toContain("DM Sans");
   expect(loadedFamilies).toContain("JetBrains Mono");
 
-  await page.getByRole("button", { name: "Copy screenshot" }).click();
-  await expect
-    .poll(() => page.evaluate(() => window.__copiedScreenshotType))
-    .toBe("image/png");
+  const downloadPromise = page.waitForEvent("download");
+  await page.locator("#download-still").click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("webfortune-csp-test-1-default.png");
 
   // Built CSS in dist/_next/static must contain no Google Fonts URLs.
   const cssFiles = await listCssFiles(join(process.cwd(), "dist", "_next", "static"));
@@ -206,13 +206,12 @@ test.afterAll(async () => {
   }
 });
 
-test("consent banner and copy-screenshot run under production CSP without violations", async ({
+test("consent banner and image download run under production CSP without violations", async ({
   page,
 }) => {
-  const url = `${gaServer.url}/`;
+  const url = `${gaServer.url}/?locale=en`;
 
-    await mockFortuneApi(page);
-    await mockClipboardImage(page);
+    await mockAnimatedApi(page);
     await page.route("https://www.googletagmanager.com/**", (route) =>
       route.fulfill({
         status: 200,
@@ -227,7 +226,9 @@ test("consent banner and copy-screenshot run under production CSP without violat
     expect(directive(policy, "style-src")).toBe("style-src 'self'");
     expect(directive(policy, "font-src")).toBe("font-src 'self'");
 
-    await expect(page.locator("#cow")).toContainText("(oo)");
+    await expect(page.locator("#scene-caption")).toHaveText(
+      "Self-hosted fonts keep the pasture quiet.",
+    );
     await expect(page.locator("#analytics-consent")).toBeVisible();
     await page.locator("#analytics-accept").click();
     await expect(page.locator("#analytics-consent")).toBeHidden();
@@ -238,8 +239,8 @@ test("consent banner and copy-screenshot run under production CSP without violat
     await page.locator("#analytics-reject").click();
     await expect(page.locator("#analytics-consent")).toBeHidden();
 
-    await page.getByRole("button", { name: "Copy screenshot" }).click();
-    await expect
-      .poll(() => page.evaluate(() => window.__copiedScreenshotType))
-      .toBe("image/png");
+    const downloadPromise = page.waitForEvent("download");
+    await page.locator("#download-still").click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe("webfortune-csp-test-1-default.png");
 });

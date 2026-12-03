@@ -504,8 +504,8 @@ export default function StudioApp() {
         </a>
         <div className="studio-header-right">
           <span className="studio-badge">Private Studio · Cloudflare Access</span>
-          <a className="source-link" href="../animated/">
-            <span>Animated preview</span>
+          <a className="source-link" href="../">
+            <span>Public site</span>
             <ExternalLink aria-hidden="true" data-lucide="external-link" />
           </a>
         </div>
