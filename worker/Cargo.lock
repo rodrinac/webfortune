@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "webfortune-worker"
-version = "1.24.0"
+version = "1.25.0"
 dependencies = [
  "fontdue",
  "png",
