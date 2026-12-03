@@ -62,6 +62,8 @@ const LOCALE_OPTIONS = [
 
 interface LocaleCopy {
   title: string;
+  description: string;
+  ogLocale: string;
   surfacePill: string;
   eyebrow: string;
   headline: string;
@@ -104,6 +106,9 @@ interface LocaleCopy {
 const TRANSLATIONS: Record<string, LocaleCopy> = {
   en: {
     title: "webfortune — daily animated fortune",
+    description:
+      "One illustrated fortune a day, per language. Watch, share, and download daily animated cowsay stories.",
+    ogLocale: "en_US",
     surfacePill: "Daily Animated",
     eyebrow: "ONE ILLUSTRATED FORTUNE A DAY. PER LANGUAGE.",
     headline: "Today's animated fortune",
@@ -146,6 +151,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
   },
   de: {
     title: "webfortune — täglicher animierter Spruch",
+    description:
+      "Ein illustrierter Spruch pro Tag und Sprache. Tägliche animierte Cowsay-Szenen ansehen, teilen und herunterladen.",
+    ogLocale: "de_DE",
     surfacePill: "Täglich Animiert",
     eyebrow: "EIN ILLUSTRIERTER SPRUCH PRO TAG. PRO SPRACHE.",
     headline: "Heutiger animierter Spruch",
@@ -187,6 +195,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
   },
   es: {
     title: "webfortune — fortuna animada diaria",
+    description:
+      "Una fortuna ilustrada al día por idioma. Mira, comparte y descarga historias animadas de cowsay.",
+    ogLocale: "es_ES",
     surfacePill: "Animada Diaria",
     eyebrow: "UNA FORTUNA ILUSTRADA AL DÍA. POR IDIOMA.",
     headline: "Fortuna animada de hoy",
@@ -228,6 +239,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
   },
   pt: {
     title: "webfortune — fortuna animada diária",
+    description:
+      "Uma fortuna ilustrada por dia e por idioma. Assista, partilhe e baixe histórias animadas de cowsay.",
+    ogLocale: "pt_BR",
     surfacePill: "Animada Diária",
     eyebrow: "UMA FORTUNA ILUSTRADA POR DIA. POR IDIOMA.",
     headline: "Fortuna animada de hoje",
@@ -409,7 +423,16 @@ export default function AnimatedApp() {
   useEffect(() => {
     document.documentElement.lang = filterState.locale;
     document.title = copy.title;
-  }, [copy.title, filterState.locale]);
+    const setMeta = (id: string, value: string) => {
+      document.getElementById(id)?.setAttribute("content", value);
+    };
+    setMeta("meta-description", copy.description);
+    setMeta("og-locale", copy.ogLocale);
+    setMeta("og-title", copy.title);
+    setMeta("og-description", copy.description);
+    setMeta("twitter-title", copy.title);
+    setMeta("twitter-description", copy.description);
+  }, [copy.description, copy.ogLocale, copy.title, filterState.locale]);
 
   useEffect(() => {
     setClipSupported(Boolean(detectClientClipMimeType()));
@@ -567,7 +590,7 @@ export default function AnimatedApp() {
       locale: filterState.locale,
       date: activeEntry?.date || "",
     });
-    return `${window.location.origin}${window.location.pathname}${query}`;
+    return `${window.location.origin}/${query}`;
   };
 
   const handleDownloadStill = async () => {
@@ -762,7 +785,7 @@ export default function AnimatedApp() {
   return (
     <div id="page" className="page animated-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
       <header className="header flex h-[92px] items-center justify-between">
-        <a className="brand" href="./" aria-label="webfortune animated home">
+        <a className="brand" href="/" aria-label="webfortune home">
           <span className="brand-icon" aria-hidden="true">
             (oo)
           </span>

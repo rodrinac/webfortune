@@ -297,7 +297,7 @@ test("resolveStudioApiBase uses same-origin /studio/api on production hosts", ()
   assert.equal(resolveStudioApiBase("", ""), "/api");
 });
 
-test("production build omits Google Analytics from private /studio/ while keeping it on /animated/", () => {
+test("production build serves animated page at / and /animated/ while keeping terminal core and no analytics in /studio/", () => {
   const outDir = mkdtempSync(join(tmpdir(), "webfortune-multipage-"));
   try {
     execFileSync(
@@ -313,11 +313,20 @@ test("production build omits Google Analytics from private /studio/ while keepin
         stdio: "pipe",
       },
     );
-    const studioHtml = readFileSync(join(outDir, "studio", "index.html"), "utf8");
+    const homeHtml = readFileSync(join(outDir, "index.html"), "utf8");
     const animatedHtml = readFileSync(join(outDir, "animated", "index.html"), "utf8");
+    const studioHtml = readFileSync(join(outDir, "studio", "index.html"), "utf8");
+
+    assert.match(homeHtml, /id="scene-canvas"/);
+    assert.doesNotMatch(homeHtml, /id="fortune-stage"|id="studio-cow"/);
+    assert.match(homeHtml, /gtag-bootstrap\.js/);
+
+    assert.match(animatedHtml, /id="scene-canvas"/);
+    assert.match(animatedHtml, /gtag-bootstrap\.js/);
+
+    assert.match(studioHtml, /id="studio-cow"/);
     assert.doesNotMatch(studioHtml, /googletagmanager|gtag-bootstrap/);
     assert.match(studioHtml, /name="robots"\s+content="noindex, nofollow"/);
-    assert.match(animatedHtml, /gtag-bootstrap\.js/);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
