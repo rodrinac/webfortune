@@ -75,6 +75,7 @@ interface LocaleCopy {
   topic: string;
   all: string;
   surprise: string;
+  latest: string;
   play: string;
   pause: string;
   replay: string;
@@ -120,6 +121,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Topic",
     all: "All",
     surprise: "Surprise me",
+    latest: "Latest",
     play: "Play",
     pause: "Pause",
     replay: "Replay",
@@ -165,6 +167,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Thema",
     all: "Alle",
     surprise: "Zufallsszene",
+    latest: "Neueste",
     play: "Abspielen",
     pause: "Pause",
     replay: "Neu starten",
@@ -209,6 +212,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Tema",
     all: "Todos",
     surprise: "Sorpréndeme",
+    latest: "Más reciente",
     play: "Reproducir",
     pause: "Pausa",
     replay: "Repetir",
@@ -253,6 +257,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Tema",
     all: "Todos",
     surprise: "Surpreenda-me",
+    latest: "Mais recente",
     play: "Reproduzir",
     pause: "Pausar",
     replay: "Repetir",
@@ -704,6 +709,13 @@ export default function AnimatedApp() {
     [activeManifest, reducedMotion],
   );
 
+  const jumpToLatest = useCallback(() => {
+    setFilterState((prev) => {
+      if (!prev.date && !prev.fortune) return prev;
+      return { ...prev, date: "", fortune: "", reason: "latest" };
+    });
+  }, []);
+
   useEffect(() => {
     const handleShortcutKey = (event: KeyboardEvent) => {
       if (localeMenuOpen || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -738,6 +750,12 @@ export default function AnimatedApp() {
         handleJumpBeat(Number(event.key));
         return;
       }
+      if (event.key === "t" || event.key === "T") {
+        if (!selection.scene) return;
+        event.preventDefault();
+        jumpToLatest();
+        return;
+      }
       if (event.key === "ArrowLeft" && selection.prevScene) {
         event.preventDefault();
         const prevDate = selection.prevScene.date;
@@ -767,10 +785,12 @@ export default function AnimatedApp() {
     handleJumpBeat,
     handleReplay,
     handleTogglePlay,
+    jumpToLatest,
     localeMenuOpen,
     reducedMotion,
     selection.nextScene,
     selection.prevScene,
+    selection.scene,
   ]);
 
   const { filters } = selection;
@@ -970,6 +990,20 @@ export default function AnimatedApp() {
                 }}
               >
                 <ChevronRight aria-hidden="true" />
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="latest-btn"
+                aria-label={copy.latest}
+                title={copy.latest}
+                disabled={
+                  !activeEntry || selection.matchingScenes[0]?.date === activeEntry.date
+                }
+                onClick={jumpToLatest}
+              >
+                <span id="latest-label">{copy.latest}</span>
               </button>
             </div>
           </div>
@@ -1270,6 +1304,8 @@ export default function AnimatedApp() {
                   {" · "}
                   <kbd data-slot="kbd">←</kbd>
                   <kbd data-slot="kbd">→</kbd> {copy.date}
+                  {" · "}
+                  <kbd data-slot="kbd">T</kbd> {copy.latest}
                 </>
               ) : null}
             </p>

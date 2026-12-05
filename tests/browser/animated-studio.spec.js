@@ -423,6 +423,26 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
   await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
+
+  // "Latest" is disabled on the newest scene and returns from an archived date.
+  await expect(page.locator("#latest-btn")).toBeDisabled();
+  await page.locator("#prev-date").click();
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+  await expect(page.locator("#latest-btn")).toBeEnabled();
+  await expect(page.locator("#latest-btn")).toHaveText("Latest");
+  await page.locator("#latest-btn").click();
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
+  await expect(page.locator("#latest-btn")).toBeDisabled();
+  expect(new URL(page.url()).searchParams.get("date")).toBe("2026-12-02");
+
+  // The T shortcut also returns to the newest scene from an archived date.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+  await page.keyboard.press("t");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
 });
 
 test("private /studio/ hosts the full-corpus terminal core safely and links to public home", async ({
