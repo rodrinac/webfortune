@@ -87,14 +87,19 @@ impl AccessError {
 /// Returns true when the given API path must be gated by Cloudflare Access.
 ///
 /// - `/studio` and `/studio/*` always require Access (fail-closed).
-/// - `/health`, `/scenes`, and `/scenes/*` stay public.
-/// - Corpus endpoints (`/`, `/categories`, `/cows`, `/locales`, `/og.png`)
-///   require Access when `lock_corpus_to_studio` is enabled.
+/// - `/health`, `/scenes`, `/scenes/*`, and `/og.png` stay public.
+/// - Corpus endpoints (`/`, `/categories`, `/cows`, `/locales`) require Access
+///   when `lock_corpus_to_studio` is enabled.
+///
+/// `/og.png` stays public because social crawlers fetch preview cards without
+/// cookies or service tokens. The handler still applies the shared per-IP
+/// limiter and the tighter cache-miss limiter, and `?fortune=` only paints
+/// content the permalink being shared already shows.
 pub fn requires_access(path: &str, lock_corpus_to_studio: bool) -> bool {
     if path == "/studio" || path.starts_with("/studio/") {
         return true;
     }
-    if path == "/health" || path == "/scenes" || path.starts_with("/scenes/") {
+    if path == "/health" || path == "/scenes" || path.starts_with("/scenes/") || path == "/og.png" {
         return false;
     }
     lock_corpus_to_studio
@@ -602,7 +607,9 @@ mod tests {
         assert!(requires_access("/categories", true));
         assert!(requires_access("/cows", true));
         assert!(requires_access("/locales", true));
-        assert!(requires_access("/og.png", true));
+        // Preview cards are fetched by crawlers that cannot present an Access
+        // token, so the corpus lock must not cover them.
+        assert!(!requires_access("/og.png", true));
     }
 
     #[test]

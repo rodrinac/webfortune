@@ -221,7 +221,8 @@ mod runtime {
 
         // Enforce Cloudflare Access on /studio/* (always), on every
         // webfortune.app/studio/api/* request (always), and on corpus routes
-        // when LOCK_CORPUS_TO_STUDIO=true.
+        // when LOCK_CORPUS_TO_STUDIO=true. `/og.png` stays public so social
+        // crawlers can fetch preview cards.
         let access_config = wasm_verify::config_from_env(&env);
         if method != "OPTIONS"
             && (via_studio_proxy

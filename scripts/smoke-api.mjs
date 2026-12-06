@@ -154,11 +154,15 @@ if (corpusLocked) {
     "/locales",
     "/categories",
     "/cows",
-    "/og.png",
     "/studio/drafts",
   ]) {
     await assertFailClosed(lockedPath);
   }
+
+  // Preview cards stay public under the corpus lock: social crawlers fetch
+  // them without cookies, and the permalink already shows the same fortune.
+  await png("/og.png");
+  await png("/og.png?locale=pt&cow=default");
   console.log(`API smoke checks passed (corpus locked): ${base}`);
   process.exit(0);
 }
