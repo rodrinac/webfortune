@@ -403,6 +403,35 @@
   white-space: nowrap;
 }
 
+.stage-speed {
+  flex-shrink: 0;
+  width: auto;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid #45475a88;
+  background: var(--base);
+  color: var(--subtext);
+  font: 500 11px/1 "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.stage-speed:hover:not(:disabled) {
+  border-color: #f9e2af88;
+  color: var(--gold);
+}
+
+.stage-speed:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.stage-speed:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .stage-beats-row {
   display: flex;
   align-items: center;
