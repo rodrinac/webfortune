@@ -8,6 +8,7 @@ export const CAPTION_CANDIDATE_SIZES = [80, 76, 72, 68, 64];
 export const SAFE_INSET_X = 72;
 export const SAFE_BOTTOM_PX = 240;
 export const SUPPORTED_LOCALES = ["en", "de", "es", "pt"];
+export const PLAYBACK_RATES = [0.5, 1, 1.5, 2];
 
 export const STYLE_BIBLE =
   "Warm painterly cartoon storybook illustration, rich saturated colors, soft cinematic light, slight film grain, portrait 9:16 composition. Absolutely no text, letters, numerals, watermarks, logos, signatures, or speech bubbles.";
@@ -471,6 +472,32 @@ export function beatStartMs(
   const duration = Math.max(1, Number(durationMs) || SCENE_DURATION_MS);
   const clampedBeat = Math.max(1, Math.min(count, Math.floor(Number(beatNumber) || 1)));
   return Math.round(((clampedBeat - 1) * duration) / count);
+}
+
+/**
+ * Keep a requested preview speed within the rates the selector offers.
+ * Unknown values fall back to normal speed instead of pausing the player.
+ */
+export function clampPlaybackRate(rate) {
+  const value = Number(rate);
+  return PLAYBACK_RATES.includes(value) ? value : 1;
+}
+
+/**
+ * Advance the preview clock by `deltaMs` at `playbackRate`, wrapping at the
+ * scene duration. The exported clip does not use this, so downloads stay 1x.
+ */
+export function advancePlayback(
+  elapsedMs,
+  deltaMs,
+  playbackRate = 1,
+  durationMs = SCENE_DURATION_MS,
+) {
+  const duration = Math.max(1, Number(durationMs) || SCENE_DURATION_MS);
+  const elapsed = Number.isFinite(Number(elapsedMs)) ? Number(elapsedMs) : 0;
+  const delta = Math.max(0, Number(deltaMs) || 0);
+  const next = elapsed + delta * clampPlaybackRate(playbackRate);
+  return next >= duration ? next % duration : next;
 }
 
 /**

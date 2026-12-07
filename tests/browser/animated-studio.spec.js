@@ -396,6 +396,15 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await expect(page.locator("#beat-btn-4")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#scene-time")).toHaveText("0:08 / 0:10");
 
+  // The speed selector defaults to 1x, offers four rates, and keeps the pause state.
+  const speed = page.locator("#playback-speed");
+  await expect(speed).toHaveValue("1");
+  await expect(speed).toHaveAttribute("aria-label", "Playback speed");
+  await expect(speed.locator("option")).toHaveCount(4);
+  await speed.selectOption("2");
+  await expect(speed).toHaveValue("2");
+  await expect(page.locator("#play-label")).toHaveText("Play");
+
   // Replay restarts from 0:00 and resumes playback.
   await page.locator("#replay-scene").click();
   await expect(page.locator("#play-label")).toHaveText("Pause");

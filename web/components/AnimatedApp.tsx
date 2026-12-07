@@ -25,11 +25,13 @@ import {
   track,
 } from "../analytics.js";
 import {
+  PLAYBACK_RATES,
   SCENE_BEAT_COUNT,
   SCENE_DURATION_MS,
   SUPPORTED_LOCALES,
   beatStartMs,
   buildAnimatedQuery,
+  clampPlaybackRate,
   commandForScene,
   filterPublishedScenes,
   formatPlaybackTime,
@@ -80,6 +82,7 @@ interface LocaleCopy {
   pause: string;
   replay: string;
   timeline: string;
+  speed: string;
   beatsLabel: string;
   beat: (n: number) => string;
   still: string;
@@ -127,6 +130,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     pause: "Pause",
     replay: "Replay",
     timeline: "Scene timeline",
+    speed: "Playback speed",
     beatsLabel: "Beats",
     beat: (n) => `Beat ${n} of ${SCENE_BEAT_COUNT}`,
     still: "Still image",
@@ -174,6 +178,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     pause: "Pause",
     replay: "Neu starten",
     timeline: "Szenen-Zeitleiste",
+    speed: "Wiedergabegeschwindigkeit",
     beatsLabel: "Szenen",
     beat: (n) => `Szene ${n} von ${SCENE_BEAT_COUNT}`,
     still: "Standbild",
@@ -220,6 +225,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     pause: "Pausa",
     replay: "Repetir",
     timeline: "Línea de tiempo",
+    speed: "Velocidad de reproducción",
     beatsLabel: "Escenas",
     beat: (n) => `Escena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagen fija",
@@ -266,6 +272,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     pause: "Pausar",
     replay: "Repetir",
     timeline: "Linha do tempo",
+    speed: "Velocidade de reprodução",
     beatsLabel: "Cenas",
     beat: (n) => `Cena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagem estática",
@@ -339,6 +346,7 @@ export default function AnimatedApp() {
   const [activeManifest, setActiveManifest] = useState<SceneManifest | null>(null);
   const [playing, setPlaying] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [playbackSec, setPlaybackSec] = useState(0);
   const [activeBeat, setActiveBeat] = useState(1);
   const [clipSupported, setClipSupported] = useState(false);
@@ -732,6 +740,12 @@ export default function AnimatedApp() {
       if (!prev.date && !prev.fortune) return prev;
       return { ...prev, date: "", fortune: "", reason: "latest" };
     });
+  }, []);
+
+  const handlePlaybackRate = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
+    const rate = clampPlaybackRate(event.target.value);
+    setPlaybackRate(rate);
+    playerRef.current?.setPlaybackRate(rate);
   }, []);
 
   useEffect(() => {
@@ -1183,6 +1197,21 @@ export default function AnimatedApp() {
                 <span id="scene-time" className="stage-time" aria-live="off">
                   {formattedTime}
                 </span>
+                <select
+                  id="playback-speed"
+                  className="stage-speed"
+                  aria-label={copy.speed}
+                  title={copy.speed}
+                  value={String(playbackRate)}
+                  disabled={playbackDisabled}
+                  onChange={handlePlaybackRate}
+                >
+                  {PLAYBACK_RATES.map((rate) => (
+                    <option key={rate} value={String(rate)}>
+                      {rate}×
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="stage-beats-row">
                 <span className="stage-beats-label" id="beats-label">

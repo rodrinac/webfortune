@@ -8,9 +8,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   CAPTION_MIN_PX,
+  PLAYBACK_RATES,
   SCENE_DURATION_MS,
+  advancePlayback,
   beatIndexAt,
   beatStartMs,
+  clampPlaybackRate,
   buildAnimatedQuery,
   commandForScene,
   deriveGrowingFilters,
@@ -275,6 +278,25 @@ test("playback timeline helpers map timestamps to beats and formatted labels", (
   assert.equal(formatPlaybackTime(9999), "0:09");
   assert.equal(formatPlaybackTime(10_000), "0:10");
   assert.equal(formatPlaybackTime(15_000), "0:10");
+});
+
+test("playback speed scales elapsed time, wraps at the scene duration, and rejects unknown rates", () => {
+  assert.deepEqual(PLAYBACK_RATES, [0.5, 1, 1.5, 2]);
+  assert.equal(clampPlaybackRate("0.5"), 0.5);
+  assert.equal(clampPlaybackRate(2), 2);
+  assert.equal(clampPlaybackRate("1.5"), 1.5);
+  assert.equal(clampPlaybackRate(0), 1);
+  assert.equal(clampPlaybackRate(3), 1);
+  assert.equal(clampPlaybackRate("fast"), 1);
+
+  assert.equal(advancePlayback(1000, 500, 1), 1500);
+  assert.equal(advancePlayback(1000, 500, 2), 2000);
+  assert.equal(advancePlayback(1000, 500, 0.5), 1250);
+  assert.equal(advancePlayback(1000, 500, "bad"), 1500);
+  assert.equal(advancePlayback(9500, 500, 1), 0);
+  assert.equal(advancePlayback(9000, 1000, 2), 1000);
+  assert.equal(advancePlayback(100, -50, 1), 100);
+  assert.equal(advancePlayback(100, 50, 1, 0), 150);
 });
 
 test("resolveStudioApiBase uses same-origin /studio/api on production hosts", () => {

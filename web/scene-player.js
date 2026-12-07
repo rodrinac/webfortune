@@ -5,7 +5,9 @@ import {
   SAFE_INSET_X,
   SCENE_BEAT_COUNT,
   SCENE_DURATION_MS,
+  advancePlayback,
   beatIndexAt,
+  clampPlaybackRate,
   commandForScene,
   pickCaptionLayout,
   pickHighlightIndices,
@@ -146,6 +148,7 @@ export class ScenePlayer {
     this.elapsedMs = 0;
     this.lastTick = 0;
     this.rafId = 0;
+    this.playbackRate = 1;
 
     this.motionQuery =
       typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -358,10 +361,7 @@ export class ScenePlayer {
       if (!this.playing) return;
       const dt = Math.max(0, Math.min(100, now - this.lastTick));
       this.lastTick = now;
-      this.elapsedMs += dt;
-      if (this.elapsedMs >= DURATION_MS) {
-        this.elapsedMs = this.elapsedMs % DURATION_MS;
-      }
+      this.elapsedMs = advancePlayback(this.elapsedMs, dt, this.playbackRate);
       this.renderAt(this.elapsedMs);
       this.emitTime();
       this.rafId = requestAnimationFrame(tick);
@@ -384,6 +384,10 @@ export class ScenePlayer {
   togglePlay() {
     if (this.playing) this.pause();
     else this.play();
+  }
+
+  setPlaybackRate(rate) {
+    this.playbackRate = clampPlaybackRate(rate);
   }
 
   seek(timeMs) {
