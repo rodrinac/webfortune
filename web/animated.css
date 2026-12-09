@@ -518,6 +518,9 @@
 }
 
 .command-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--crust);
@@ -530,7 +533,61 @@
 
 .command-preview .prompt-sigil {
   color: var(--green);
-  margin-right: 8px;
+}
+
+.command-preview #command-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.command-copy-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #313244;
+  background: transparent;
+  color: var(--subtext);
+  font: 500 11px "JetBrains Mono", monospace;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.command-copy-btn:hover:not(:disabled),
+.command-copy-btn:focus-visible:not(:disabled) {
+  color: var(--gold-bright);
+  border-color: #f9e2af55;
+  background: #f9e2af14;
+}
+
+.command-copy-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.command-copy-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (max-width: 560px) {
+  .command-preview {
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+
+  .command-preview #command-text {
+    flex-basis: calc(100% - 28px);
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .command-copy-btn {
+    margin-left: 0;
+  }
 }
 
 .caption-card {

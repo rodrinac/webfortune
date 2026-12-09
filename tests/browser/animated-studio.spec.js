@@ -94,6 +94,8 @@ test("default home / serves animated page with minimal day-1 filters, verbatim Ã
   await expect(page.locator("#category-group")).toBeHidden();
   await expect(page.locator("#surprise-btn")).toBeHidden();
   await expect(page.locator("#download-still")).toBeEnabled();
+  await expect(page.locator("#copy-command")).toBeEnabled();
+  await expect(page.locator("#command-preview")).toContainText("fortune murphy | cowsay -f kangaroo");
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
