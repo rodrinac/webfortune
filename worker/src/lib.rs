@@ -172,6 +172,24 @@ mod runtime {
         format!("draft-{date_compact}-{rand_a:08x}{rand_b:04x}")
     }
 
+    fn url_origin(url: &worker::Url) -> Option<String> {
+        let scheme = url.scheme();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let host = url.host_str()?;
+        match url.port() {
+            Some(port) => Some(format!("{scheme}://{host}:{port}")),
+            None => Some(format!("{scheme}://{host}")),
+        }
+    }
+
+    fn studio_allowed_origins(env: &Env) -> String {
+        env.var("STUDIO_ALLOWED_ORIGINS")
+            .map(|origins| origins.to_string())
+            .unwrap_or_default()
+    }
+
     fn apply_studio_proxy_headers(
         mut response: Response,
         via_studio_proxy: bool,
@@ -262,7 +280,15 @@ mod runtime {
 
         // Dispatch /scenes/* and /studio/* routes.
         if let Some(scene_route) = scenes::parse_route(&method, &path) {
-            let response = handle_scene_route(scene_route, &mut request, &env, &method).await?;
+            let request_origin = url_origin(&url);
+            let response = handle_scene_route(
+                scene_route,
+                &mut request,
+                &env,
+                &method,
+                request_origin.as_deref(),
+            )
+            .await?;
             return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
@@ -299,7 +325,23 @@ mod runtime {
         request: &mut Request,
         env: &Env,
         method: &str,
+        request_origin: Option<&str>,
     ) -> Result<Response> {
+        let studio_origins = studio_allowed_origins(env);
+        let sec_fetch_site = request.headers().get("sec-fetch-site")?;
+        let origin = request.headers().get("origin")?;
+        let content_type = request.headers().get("content-type")?;
+        if let Err((reply, allow)) = scenes::validate_studio_write(
+            &route,
+            sec_fetch_site.as_deref(),
+            origin.as_deref(),
+            request_origin,
+            &studio_origins,
+            content_type.as_deref(),
+        ) {
+            return studio_text_response(reply, request, env, method, allow);
+        }
+
         let today = utc_calendar_date();
         match route {
             SceneRoute::PublicIndex => public_index_response(request, env, method, &today).await,
@@ -1430,10 +1472,7 @@ mod runtime {
         method: &str,
         allow_methods: &str,
     ) -> Result<Response> {
-        let allowed_origins = env
-            .var("CORS_ALLOWED_ORIGINS")
-            .map(|origins| origins.to_string())
-            .unwrap_or_default();
+        let allowed_origins = studio_allowed_origins(env);
         let origin = request.headers().get("origin")?;
         scenes::apply_studio_headers(
             &mut reply,
@@ -1462,10 +1501,7 @@ mod runtime {
         method: &str,
         allow_methods: &str,
     ) -> Result<()> {
-        let allowed_origins = env
-            .var("CORS_ALLOWED_ORIGINS")
-            .map(|origins| origins.to_string())
-            .unwrap_or_default();
+        let allowed_origins = studio_allowed_origins(env);
         let origin = request.headers().get("origin")?;
         let mut reply = api::text(200, "");
         scenes::apply_studio_headers(

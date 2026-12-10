@@ -671,6 +671,124 @@ pub fn mark_frame_uploaded(draft: &mut DraftMeta, frame: u8) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StudioWritePolicy {
+    pub allow_methods: &'static str,
+    pub expected_content_type: Option<&'static str>,
+}
+
+pub fn studio_write_policy(route: &SceneRoute) -> Option<StudioWritePolicy> {
+    match route {
+        SceneRoute::StudioBeatsGenerate | SceneRoute::StudioPrefill => Some(StudioWritePolicy {
+            allow_methods: "POST, OPTIONS",
+            expected_content_type: Some("application/json"),
+        }),
+        SceneRoute::StudioDraftCreate => Some(StudioWritePolicy {
+            allow_methods: "GET, POST, OPTIONS",
+            expected_content_type: Some("application/json"),
+        }),
+        SceneRoute::StudioDraftPublish { .. } => Some(StudioWritePolicy {
+            allow_methods: "POST, OPTIONS",
+            expected_content_type: Some("application/json"),
+        }),
+        SceneRoute::StudioDraftFramePut { .. } => Some(StudioWritePolicy {
+            allow_methods: "GET, PUT, OPTIONS",
+            expected_content_type: Some("image/jpeg"),
+        }),
+        SceneRoute::StudioDraftDelete { .. } => Some(StudioWritePolicy {
+            allow_methods: "GET, DELETE, OPTIONS",
+            expected_content_type: None,
+        }),
+        _ => None,
+    }
+}
+
+pub fn is_allowed_origin(origin: &str, allowed_origins: &str) -> bool {
+    let candidate = origin.trim();
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    allowed_origins
+        .split(',')
+        .map(str::trim)
+        .any(|allowed| !allowed.is_empty() && allowed == candidate)
+}
+
+pub fn is_allowed_sec_fetch_site(sec_fetch_site: Option<&str>) -> bool {
+    let Some(raw) = sec_fetch_site else {
+        return true;
+    };
+    let value = raw.trim();
+    value.eq_ignore_ascii_case("same-origin") || value.eq_ignore_ascii_case("same-site")
+}
+
+pub fn is_allowed_studio_write_origin(
+    origin: Option<&str>,
+    request_origin: Option<&str>,
+    allowed_origins: &str,
+) -> bool {
+    let Some(raw) = origin else {
+        return true;
+    };
+    let candidate = raw.trim();
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case("null") {
+        return false;
+    }
+    if request_origin
+        .map(str::trim)
+        .is_some_and(|req_origin| !req_origin.is_empty() && req_origin == candidate)
+    {
+        return true;
+    }
+    is_allowed_origin(candidate, allowed_origins)
+}
+
+pub fn has_media_type(content_type: Option<&str>, expected: &str) -> bool {
+    let Some(raw) = content_type else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case(expected)
+}
+
+/// Enforce same-site/origin CSRF guards (403) and expected `Content-Type` (415)
+/// on every state-changing studio route after Cloudflare Access verification.
+pub fn validate_studio_write(
+    route: &SceneRoute,
+    sec_fetch_site: Option<&str>,
+    origin: Option<&str>,
+    request_origin: Option<&str>,
+    allowed_origins: &str,
+    content_type: Option<&str>,
+) -> std::result::Result<(), (Reply, &'static str)> {
+    let Some(policy) = studio_write_policy(route) else {
+        return Ok(());
+    };
+    if !is_allowed_sec_fetch_site(sec_fetch_site) {
+        return Err((
+            studio_error(403, "Cross-site studio write requests are forbidden."),
+            policy.allow_methods,
+        ));
+    }
+    if !is_allowed_studio_write_origin(origin, request_origin, allowed_origins) {
+        return Err((
+            studio_error(403, "Studio write origin is not allowed."),
+            policy.allow_methods,
+        ));
+    }
+    if let Some(expected) = policy.expected_content_type {
+        if !has_media_type(content_type, expected) {
+            let message = if expected == "image/jpeg" {
+                "Content-Type must be image/jpeg."
+            } else {
+                "Content-Type must be application/json."
+            };
+            return Err((studio_error(415, message), policy.allow_methods));
+        }
+    }
+    Ok(())
+}
+
 /// Apply CORS + studio noindex/no-store headers on a `Reply` for studio routes.
 pub fn apply_studio_headers(
     reply: &mut Reply,
@@ -682,11 +800,10 @@ pub fn apply_studio_headers(
     reply
         .headers
         .push(("x-robots-tag", "noindex, nofollow".to_string()));
-    let Some(origin) = origin.filter(|origin| {
-        allowed_origins
-            .split(',')
-            .any(|allowed| allowed.trim() == *origin)
-    }) else {
+    let Some(origin) = origin
+        .map(str::trim)
+        .filter(|origin| is_allowed_origin(origin, allowed_origins))
+    else {
         return;
     };
     reply
@@ -952,5 +1069,331 @@ mod tests {
         assert_eq!(murphy_38.chars().count(), 111);
         assert!(validate_fortune_eligibility(murphy_38).is_ok());
         assert!(validate_fortune_eligibility(&"a".repeat(161)).is_err());
+    }
+
+    fn header_value<'a>(reply: &'a Reply, name: &str) -> Option<&'a str> {
+        reply
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn studio_cors_headers_exclude_shared_github_pages_origin() {
+        let studio_allowlist = "https://webfortune.app";
+
+        // OPTIONS preflight from shared GitHub Pages origin gets no credentialed CORS headers.
+        let mut preflight_untrusted = Reply {
+            status: 204,
+            headers: vec![("allow", "GET, POST, OPTIONS".to_string())],
+            body: String::new(),
+        };
+        apply_studio_headers(
+            &mut preflight_untrusted,
+            "OPTIONS",
+            Some("https://rodrinac.github.io"),
+            studio_allowlist,
+            "GET, POST, OPTIONS",
+        );
+        assert_eq!(
+            header_value(&preflight_untrusted, "x-robots-tag"),
+            Some("noindex, nofollow")
+        );
+        assert_eq!(
+            header_value(&preflight_untrusted, "access-control-allow-origin"),
+            None
+        );
+        assert_eq!(
+            header_value(&preflight_untrusted, "access-control-allow-credentials"),
+            None
+        );
+        assert_eq!(
+            header_value(&preflight_untrusted, "access-control-allow-methods"),
+            None
+        );
+
+        // GET /studio/drafts or frame reads from rodrinac.github.io also emit no CORS headers.
+        let mut get_untrusted = json_reply(200, &serde_json::json!({ "drafts": [] }), "no-store");
+        apply_studio_headers(
+            &mut get_untrusted,
+            "GET",
+            Some("https://rodrinac.github.io"),
+            studio_allowlist,
+            "GET, POST, OPTIONS",
+        );
+        assert_eq!(
+            header_value(&get_untrusted, "access-control-allow-origin"),
+            None
+        );
+        assert_eq!(
+            header_value(&get_untrusted, "access-control-allow-credentials"),
+            None
+        );
+
+        // Empty STUDIO_ALLOWED_ORIGINS never matches empty or "null" Origin headers.
+        for bad_origin in ["", "null", "NULL", "https://rodrinac.github.io"] {
+            let mut reply = json_reply(200, &serde_json::json!({}), "no-store");
+            apply_studio_headers(&mut reply, "GET", Some(bad_origin), "", "GET, OPTIONS");
+            assert_eq!(header_value(&reply, "access-control-allow-origin"), None);
+        }
+
+        // Explicitly configured studio origin still receives credentialed preflight headers.
+        let mut preflight_trusted = Reply {
+            status: 204,
+            headers: vec![("allow", "GET, POST, OPTIONS".to_string())],
+            body: String::new(),
+        };
+        apply_studio_headers(
+            &mut preflight_trusted,
+            "OPTIONS",
+            Some("https://webfortune.app"),
+            studio_allowlist,
+            "GET, POST, OPTIONS",
+        );
+        assert_eq!(
+            header_value(&preflight_trusted, "access-control-allow-origin"),
+            Some("https://webfortune.app")
+        );
+        assert_eq!(
+            header_value(&preflight_trusted, "access-control-allow-credentials"),
+            Some("true")
+        );
+        assert_eq!(
+            header_value(&preflight_trusted, "access-control-allow-methods"),
+            Some("GET, POST, OPTIONS")
+        );
+    }
+
+    #[test]
+    fn studio_write_guards_enforce_content_type_on_json_and_jpeg_routes() {
+        let json_routes = [
+            SceneRoute::StudioDraftCreate,
+            SceneRoute::StudioBeatsGenerate,
+            SceneRoute::StudioPrefill,
+            SceneRoute::StudioDraftPublish {
+                job_id: "draft-20261201-abcd1234".into(),
+            },
+        ];
+
+        for route in &json_routes {
+            for bad_ct in [
+                None,
+                Some(""),
+                Some("text/plain"),
+                Some("text/plain;charset=UTF-8"),
+                Some("application/x-www-form-urlencoded"),
+                Some("multipart/form-data; boundary=abc"),
+                Some("application/jsonl"),
+                Some("image/jpeg"),
+            ] {
+                let err = validate_studio_write(
+                    route,
+                    Some("same-origin"),
+                    Some("https://webfortune.app"),
+                    Some("https://webfortune.app"),
+                    "https://webfortune.app",
+                    bad_ct,
+                )
+                .expect_err("non-JSON Content-Type must be rejected with 415");
+                assert_eq!(err.0.status, 415);
+            }
+
+            for good_ct in [
+                Some("application/json"),
+                Some("application/json; charset=utf-8"),
+                Some("Application/JSON;Charset=UTF-8"),
+            ] {
+                assert!(validate_studio_write(
+                    route,
+                    Some("same-origin"),
+                    Some("https://webfortune.app"),
+                    Some("https://webfortune.app"),
+                    "https://webfortune.app",
+                    good_ct,
+                )
+                .is_ok());
+            }
+        }
+
+        // Frame PUT requires image/jpeg and rejects text/plain or image/png with 415.
+        let frame_put = SceneRoute::StudioDraftFramePut {
+            job_id: "draft-20261201-abcd1234".into(),
+            frame: 1,
+        };
+        for bad_ct in [
+            None,
+            Some("text/plain"),
+            Some("application/json"),
+            Some("image/png"),
+        ] {
+            let err = validate_studio_write(
+                &frame_put,
+                Some("same-origin"),
+                Some("https://webfortune.app"),
+                Some("https://webfortune.app"),
+                "https://webfortune.app",
+                bad_ct,
+            )
+            .expect_err("non-JPEG Content-Type on frame upload must return 415");
+            assert_eq!(err.0.status, 415);
+        }
+        assert!(validate_studio_write(
+            &frame_put,
+            Some("same-origin"),
+            Some("https://webfortune.app"),
+            Some("https://webfortune.app"),
+            "https://webfortune.app",
+            Some("image/jpeg"),
+        )
+        .is_ok());
+
+        // DELETE has no body and succeeds without Content-Type when same-origin.
+        let delete_route = SceneRoute::StudioDraftDelete {
+            job_id: "draft-20261201-abcd1234".into(),
+        };
+        assert!(validate_studio_write(
+            &delete_route,
+            Some("same-origin"),
+            Some("https://webfortune.app"),
+            Some("https://webfortune.app"),
+            "https://webfortune.app",
+            None,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn studio_write_guards_reject_cross_site_and_untrusted_origins_on_every_mutation() {
+        let all_write_routes: [(SceneRoute, Option<&str>); 6] = [
+            (SceneRoute::StudioDraftCreate, Some("application/json")),
+            (SceneRoute::StudioPrefill, Some("application/json")),
+            (SceneRoute::StudioBeatsGenerate, Some("application/json")),
+            (
+                SceneRoute::StudioDraftFramePut {
+                    job_id: "draft-20261201-abcd1234".into(),
+                    frame: 2,
+                },
+                Some("image/jpeg"),
+            ),
+            (
+                SceneRoute::StudioDraftPublish {
+                    job_id: "draft-20261201-abcd1234".into(),
+                },
+                Some("application/json"),
+            ),
+            (
+                SceneRoute::StudioDraftDelete {
+                    job_id: "draft-20261201-abcd1234".into(),
+                },
+                None,
+            ),
+        ];
+
+        for (route, valid_ct) in &all_write_routes {
+            // Sec-Fetch-Site: cross-site returns 403 even with valid Content-Type or simple text/plain.
+            for ct in [*valid_ct, Some("text/plain")] {
+                let err = validate_studio_write(
+                    route,
+                    Some("cross-site"),
+                    Some("https://webfortune.app"),
+                    Some("https://webfortune.app"),
+                    "https://webfortune.app",
+                    ct,
+                )
+                .expect_err("Sec-Fetch-Site: cross-site must return 403");
+                assert_eq!(err.0.status, 403);
+            }
+
+            for bad_fetch_site in ["none", "", "invalid"] {
+                let err = validate_studio_write(
+                    route,
+                    Some(bad_fetch_site),
+                    None,
+                    Some("https://webfortune.app"),
+                    "https://webfortune.app",
+                    *valid_ct,
+                )
+                .expect_err("disallowed Sec-Fetch-Site must return 403");
+                assert_eq!(err.0.status, 403);
+            }
+
+            // Untrusted Origin values (including shared rodrinac.github.io) return 403.
+            for untrusted_origin in [
+                "https://rodrinac.github.io",
+                "https://evil.example",
+                "http://webfortune.app",
+                "null",
+                "",
+            ] {
+                let err = validate_studio_write(
+                    route,
+                    None,
+                    Some(untrusted_origin),
+                    Some("https://api.webfortune.app"),
+                    "https://webfortune.app",
+                    *valid_ct,
+                )
+                .expect_err("untrusted Origin must return 403");
+                assert_eq!(err.0.status, 403);
+            }
+
+            // Same-origin `/studio/api/*` on webfortune.app works even with empty allowlist.
+            assert!(validate_studio_write(
+                route,
+                Some("same-origin"),
+                Some("https://webfortune.app"),
+                Some("https://webfortune.app"),
+                "",
+                *valid_ct,
+            )
+            .is_ok());
+
+            // Allowlisted cross-subdomain studio calls (`webfortune.app` -> `api.webfortune.app`) work.
+            assert!(validate_studio_write(
+                route,
+                Some("same-site"),
+                Some("https://webfortune.app"),
+                Some("https://api.webfortune.app"),
+                "https://webfortune.app",
+                *valid_ct,
+            )
+            .is_ok());
+
+            // Service-token / CLI requests without Origin or Sec-Fetch-Site keep working.
+            assert!(validate_studio_write(
+                route,
+                None,
+                None,
+                Some("https://api.webfortune.app"),
+                "",
+                *valid_ct,
+            )
+            .is_ok());
+        }
+
+        // Read-only routes are unaffected by studio write guards.
+        for read_route in [
+            SceneRoute::PublicIndex,
+            SceneRoute::StudioScenesIndex,
+            SceneRoute::StudioDraftsList,
+            SceneRoute::StudioDraftGet {
+                job_id: "draft-20261201-abcd1234".into(),
+            },
+            SceneRoute::StudioDraftFrameGet {
+                job_id: "draft-20261201-abcd1234".into(),
+                frame: 1,
+            },
+        ] {
+            assert!(validate_studio_write(
+                &read_route,
+                Some("cross-site"),
+                Some("https://rodrinac.github.io"),
+                Some("https://api.webfortune.app"),
+                "",
+                None,
+            )
+            .is_ok());
+        }
     }
 }

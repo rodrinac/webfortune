@@ -60,6 +60,9 @@
   ],
   "vars": {
     "CORS_ALLOWED_ORIGINS": "https://webfortune.app,https://rodrinac.github.io",
+    // Credentialed studio CORS and mutation Origin allowlist. Never include
+    // shared origins such as `rodrinac.github.io` here.
+    "STUDIO_ALLOWED_ORIGINS": "https://webfortune.app",
     // Corpus endpoints (`/`, `/categories`, `/cows`, `/locales`, `/og.png`)
     // require Cloudflare Access studio identities; `/health` and `/scenes/*`
     // remain public.

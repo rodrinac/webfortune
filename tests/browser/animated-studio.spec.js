@@ -547,6 +547,9 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
       return route.fulfill({ json: { drafts: [...drafts.values()] } });
     }
     if (path === "/studio/drafts" && req.method() === "POST") {
+      if (!(req.headers()["content-type"] || "").startsWith("application/json")) {
+        return route.fulfill({ status: 415, json: { error: "Content-Type must be application/json." } });
+      }
       const body = req.postDataJSON();
       const draft = {
         jobId: "draft-20261201-abcd1234",
@@ -569,6 +572,9 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
     }
     const frameMatch = path.match(/^\/studio\/drafts\/([^/]+)\/frame\/([1-4])$/);
     if (frameMatch && req.method() === "PUT") {
+      if (!(req.headers()["content-type"] || "").startsWith("image/jpeg")) {
+        return route.fulfill({ status: 415, json: { error: "Content-Type must be image/jpeg." } });
+      }
       const draft = drafts.get(frameMatch[1]);
       const n = Number(frameMatch[2]);
       if (!draft.framesUploaded.includes(n)) {
@@ -583,6 +589,9 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
     }
     const publishMatch = path.match(/^\/studio\/drafts\/([^/]+)\/publish$/);
     if (publishMatch && req.method() === "POST") {
+      if (!(req.headers()["content-type"] || "").startsWith("application/json")) {
+        return route.fulfill({ status: 415, json: { error: "Content-Type must be application/json." } });
+      }
       const draft = drafts.get(publishMatch[1]);
       const body = req.postDataJSON();
       publishedPayload = { jobId: draft.jobId, date: body.date };
@@ -671,6 +680,9 @@ test("private /studio/ auto-prefills beat sheet via Workers AI and regenerates o
       return route.fulfill({ json: { drafts: [] } });
     }
     if (path === "/studio/beats" && req.method() === "POST") {
+      if (!(req.headers()["content-type"] || "").startsWith("application/json")) {
+        return route.fulfill({ status: 415, json: { error: "Content-Type must be application/json." } });
+      }
       const body = req.postDataJSON();
       beatRequests.push(body);
       if (body.regenerate) {
