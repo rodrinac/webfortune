@@ -237,6 +237,30 @@ mod runtime {
             return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
+        // Enforce per-IP rate limiting before Cloudflare Access JWT verification
+        // so unauthenticated auth floods cannot trigger unbounded JWT parsing,
+        // WebCrypto verification, or JWKS fetches.
+        let is_studio = via_studio_proxy || path == "/studio" || path.starts_with("/studio/");
+        if method != "OPTIONS" && !within_rate_limit(&env, &request, "RATE_LIMITER").await {
+            let response = if is_studio {
+                studio_text_response(
+                    scenes::studio_error(429, "Too many requests."),
+                    &request,
+                    &env,
+                    &method,
+                    "GET, POST, PUT, DELETE, OPTIONS",
+                )?
+            } else {
+                text_response(
+                    api::text(429, "Too many requests.\n"),
+                    &request,
+                    &env,
+                    &method,
+                )?
+            };
+            return apply_studio_proxy_headers(response, via_studio_proxy);
+        }
+
         // Enforce Cloudflare Access on /studio/* (always), on every
         // webfortune.app/studio/api/* request (always), and on corpus routes
         // when LOCK_CORPUS_TO_STUDIO=true. `/og.png` stays public so social
@@ -247,35 +271,24 @@ mod runtime {
                 || access::requires_access(&path, access_config.lock_corpus_to_studio))
         {
             if let Err(err) = wasm_verify::verify_request(&request, &access_config).await {
-                let is_studio =
-                    via_studio_proxy || path == "/studio" || path.starts_with("/studio/");
-                return if is_studio {
+                let response = if is_studio {
                     studio_text_response(
                         scenes::studio_error(err.status(), err.message().trim()),
                         &request,
                         &env,
                         &method,
                         "GET, POST, PUT, DELETE, OPTIONS",
-                    )
+                    )?
                 } else {
                     text_response(
                         api::text(err.status(), err.message()),
                         &request,
                         &env,
                         &method,
-                    )
+                    )?
                 };
+                return apply_studio_proxy_headers(response, via_studio_proxy);
             }
-        }
-
-        if method != "OPTIONS" && !within_rate_limit(&env, &request, "RATE_LIMITER").await {
-            let response = text_response(
-                api::text(429, "Too many requests.\n"),
-                &request,
-                &env,
-                &method,
-            )?;
-            return apply_studio_proxy_headers(response, via_studio_proxy);
         }
 
         // Dispatch /scenes/* and /studio/* routes.

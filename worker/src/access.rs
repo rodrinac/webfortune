@@ -11,6 +11,14 @@ use serde::Deserialize;
 /// Maximum allowed clock skew (seconds) for `nbf` validation.
 const CLOCK_SKEW_SECS: u64 = 60;
 
+/// How long a cached JWKS snapshot remains valid for matching `kid` hits.
+pub const JWKS_TTL_SECS: u64 = 300;
+
+/// Minimum interval between JWKS refetches on unknown `kid` misses for the
+/// same URL, bounding outbound `/cdn-cgi/access/certs` fetches under forged
+/// `kid` traffic while allowing timely recovery after legitimate rotation.
+pub const JWKS_MIN_REFRESH_SECS: u64 = 30;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessConfig {
     pub team_domain: Option<String>,
@@ -321,7 +329,7 @@ pub struct JwkSet {
     pub keys: Vec<RsaJwk>,
 }
 
-#[derive(Debug, Clone, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct RsaJwk {
     pub kty: String,
     pub kid: String,
@@ -331,6 +339,60 @@ pub struct RsaJwk {
     pub n: String,
     #[serde(default)]
     pub e: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedJwks {
+    pub url: String,
+    pub fetched_at: u64,
+    pub keys: Vec<RsaJwk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JwksLookup {
+    /// Fresh cache entry for the requested URL contained the matching RSA key.
+    Hit(RsaJwk),
+    /// Cache is empty, expired, belongs to a different URL, or the minimum
+    /// refresh cooldown has elapsed since `fetched_at` so a live fetch is allowed.
+    Refetch,
+    /// Fresh cache entry for the same URL did not contain `kid` and was fetched
+    /// within the minimum refresh cooldown; fail fast with `AccessError::KeyNotFound`.
+    CooldownMiss,
+}
+
+/// Decide whether a JWKS lookup can be served from cache, may trigger a live
+/// refresh, or should fail fast because an unknown `kid` missed within the
+/// minimum refresh cooldown.
+pub fn lookup_cached_jwk(
+    cached: Option<&CachedJwks>,
+    url: &str,
+    kid: &str,
+    now_secs: u64,
+    ttl_secs: u64,
+    min_refresh_secs: u64,
+) -> JwksLookup {
+    let Some(entry) = cached else {
+        return JwksLookup::Refetch;
+    };
+    if entry.url != url {
+        return JwksLookup::Refetch;
+    }
+    let age = now_secs.saturating_sub(entry.fetched_at);
+    if age >= ttl_secs {
+        return JwksLookup::Refetch;
+    }
+    if let Some(key) = entry
+        .keys
+        .iter()
+        .find(|key| key.kty == "RSA" && key.kid == kid)
+    {
+        return JwksLookup::Hit(key.clone());
+    }
+    if age < min_refresh_secs {
+        JwksLookup::CooldownMiss
+    } else {
+        JwksLookup::Refetch
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -343,17 +405,10 @@ pub mod wasm_verify {
     use worker::{Env, Fetch, Request};
 
     use super::{
-        certs_url, extract_jwt, parse_and_validate_jwt, AccessConfig, AccessError, JwkSet, RsaJwk,
-        VerifiedIdentity,
+        certs_url, extract_jwt, lookup_cached_jwk, parse_and_validate_jwt, AccessConfig,
+        AccessError, CachedJwks, JwkSet, JwksLookup, RsaJwk, VerifiedIdentity,
+        JWKS_MIN_REFRESH_SECS, JWKS_TTL_SECS,
     };
-
-    const JWKS_TTL_SECS: u64 = 300;
-
-    struct CachedJwks {
-        url: String,
-        fetched_at: u64,
-        keys: Vec<RsaJwk>,
-    }
 
     thread_local! {
         static JWKS_CACHE: RefCell<Option<CachedJwks>> = const { RefCell::new(None) };
@@ -428,21 +483,20 @@ pub mod wasm_verify {
         kid: &str,
         now_secs: u64,
     ) -> std::result::Result<RsaJwk, AccessError> {
-        let cached = JWKS_CACHE.with_borrow(|slot| {
-            slot.as_ref().and_then(|entry| {
-                if entry.url == url && now_secs.saturating_sub(entry.fetched_at) < JWKS_TTL_SECS {
-                    entry
-                        .keys
-                        .iter()
-                        .find(|key| key.kty == "RSA" && key.kid == kid)
-                        .cloned()
-                } else {
-                    None
-                }
-            })
+        let decision = JWKS_CACHE.with_borrow(|slot| {
+            lookup_cached_jwk(
+                slot.as_ref(),
+                url,
+                kid,
+                now_secs,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS,
+            )
         });
-        if let Some(key) = cached {
-            return Ok(key);
+        match decision {
+            JwksLookup::Hit(key) => return Ok(key),
+            JwksLookup::CooldownMiss => return Err(AccessError::KeyNotFound),
+            JwksLookup::Refetch => {}
         }
 
         let keys = fetch_jwks(url).await?;
@@ -707,6 +761,151 @@ mod tests {
             parse_and_validate_jwt(&valid, "team.cloudflareaccess.com", "aud-abc", 900)
                 .unwrap_err(),
             AccessError::InvalidClaims("token not yet valid")
+        );
+    }
+
+    fn sample_rsa_jwk(kid: &str) -> RsaJwk {
+        RsaJwk {
+            kty: "RSA".to_string(),
+            kid: kid.to_string(),
+            alg: Some("RS256".to_string()),
+            n: "modulus".to_string(),
+            e: "AQAB".to_string(),
+        }
+    }
+
+    #[test]
+    fn jwks_cache_policy_hits_and_throttles_unknown_kid_misses() {
+        let url = "https://team.cloudflareaccess.com/cdn-cgi/access/certs";
+        let rsa_key = sample_rsa_jwk("key-1");
+        let ec_key = RsaJwk {
+            kty: "EC".to_string(),
+            kid: "ec-only".to_string(),
+            alg: None,
+            n: String::new(),
+            e: String::new(),
+        };
+        let cached = CachedJwks {
+            url: url.to_string(),
+            fetched_at: 1_000,
+            keys: vec![rsa_key.clone(), ec_key],
+        };
+
+        // Empty cache allows fetch.
+        assert_eq!(
+            lookup_cached_jwk(
+                None,
+                url,
+                "key-1",
+                1_000,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Refetch
+        );
+
+        // Matching RSA kid within TTL hits both inside and after cooldown.
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                url,
+                "key-1",
+                1_005,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Hit(rsa_key.clone())
+        );
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                url,
+                "key-1",
+                1_000 + JWKS_TTL_SECS - 1,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Hit(rsa_key)
+        );
+
+        // Non-RSA key does not hit.
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                url,
+                "ec-only",
+                1_005,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::CooldownMiss
+        );
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                url,
+                "ec-only",
+                1_000 + JWKS_MIN_REFRESH_SECS,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Refetch
+        );
+
+        // Unknown kid within cooldown (including backward clock) fails fast.
+        for now_secs in [995, 1_000, 1_000 + JWKS_MIN_REFRESH_SECS - 1] {
+            assert_eq!(
+                lookup_cached_jwk(
+                    Some(&cached),
+                    url,
+                    "unknown-kid",
+                    now_secs,
+                    JWKS_TTL_SECS,
+                    JWKS_MIN_REFRESH_SECS
+                ),
+                JwksLookup::CooldownMiss
+            );
+        }
+
+        // Unknown kid once cooldown has elapsed allows refetch.
+        for now_secs in [1_000 + JWKS_MIN_REFRESH_SECS, 1_000 + JWKS_TTL_SECS - 1] {
+            assert_eq!(
+                lookup_cached_jwk(
+                    Some(&cached),
+                    url,
+                    "unknown-kid",
+                    now_secs,
+                    JWKS_TTL_SECS,
+                    JWKS_MIN_REFRESH_SECS
+                ),
+                JwksLookup::Refetch
+            );
+        }
+
+        // TTL expiration triggers refetch even for a matching RSA kid.
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                url,
+                "key-1",
+                1_000 + JWKS_TTL_SECS,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Refetch
+        );
+
+        // Different URL always triggers refetch even within cooldown.
+        assert_eq!(
+            lookup_cached_jwk(
+                Some(&cached),
+                "https://other.cloudflareaccess.com/cdn-cgi/access/certs",
+                "key-1",
+                1_005,
+                JWKS_TTL_SECS,
+                JWKS_MIN_REFRESH_SECS
+            ),
+            JwksLookup::Refetch
         );
     }
 }
