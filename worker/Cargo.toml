@@ -1,6 +1,6 @@
 [package]
 name = "webfortune-worker"
-version = "1.29.3"
+version = "1.30.0"
 edition = "2021"
 publish = false
 
