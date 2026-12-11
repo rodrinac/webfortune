@@ -329,6 +329,7 @@ test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await expect(page.locator("#replay-scene")).toBeDisabled();
   await expect(page.locator("#scene-scrubber")).toBeDisabled();
   await expect(page.locator("#beat-btn-1")).toBeDisabled();
+  await expect(page.locator("#fullscreen-toggle")).toBeEnabled();
   await expect(page.locator("#scene-status")).toContainText("Motion is off");
 });
 
@@ -454,6 +455,24 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
   await page.keyboard.press("t");
   await expect(page.locator("#meta-date")).toHaveText("2026-12-02");
+
+  // Fullscreen targets the stage frame, stays in sync with the browser, and F toggles it.
+  const fullscreen = page.locator("#fullscreen-toggle");
+  await expect(fullscreen).toBeVisible();
+  await expect(fullscreen).toHaveAttribute("aria-label", "Fullscreen");
+  await expect(fullscreen).toHaveAttribute("aria-pressed", "false");
+  await fullscreen.click();
+  await expect(fullscreen).toHaveAttribute("aria-pressed", "true");
+  await expect(fullscreen).toHaveAttribute("aria-label", "Exit fullscreen");
+  await expect
+    .poll(() => page.evaluate(() => document.fullscreenElement?.id || ""))
+    .toBe("stage-frame");
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("f");
+  await expect(fullscreen).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
 });
 
 test("private /studio/ hosts the full-corpus terminal core safely and links to public home", async ({

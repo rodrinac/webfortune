@@ -10,6 +10,8 @@ import {
   Copy,
   ExternalLink,
   Image as ImageIcon,
+  Maximize,
+  Minimize,
   Pause,
   Play,
   RotateCcw,
@@ -83,6 +85,9 @@ interface LocaleCopy {
   replay: string;
   timeline: string;
   speed: string;
+  fullscreen: string;
+  exitFullscreen: string;
+  fullscreenFailed: string;
   beatsLabel: string;
   beat: (n: number) => string;
   still: string;
@@ -131,6 +136,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Replay",
     timeline: "Scene timeline",
     speed: "Playback speed",
+    fullscreen: "Fullscreen",
+    exitFullscreen: "Exit fullscreen",
+    fullscreenFailed: "Fullscreen isn't available here.",
     beatsLabel: "Beats",
     beat: (n) => `Beat ${n} of ${SCENE_BEAT_COUNT}`,
     still: "Still image",
@@ -179,6 +187,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Neu starten",
     timeline: "Szenen-Zeitleiste",
     speed: "Wiedergabegeschwindigkeit",
+    fullscreen: "Vollbild",
+    exitFullscreen: "Vollbild verlassen",
+    fullscreenFailed: "Vollbild ist hier nicht verfügbar.",
     beatsLabel: "Szenen",
     beat: (n) => `Szene ${n} von ${SCENE_BEAT_COUNT}`,
     still: "Standbild",
@@ -226,6 +237,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Repetir",
     timeline: "Línea de tiempo",
     speed: "Velocidad de reproducción",
+    fullscreen: "Pantalla completa",
+    exitFullscreen: "Salir de pantalla completa",
+    fullscreenFailed: "Pantalla completa no está disponible aquí.",
     beatsLabel: "Escenas",
     beat: (n) => `Escena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagen fija",
@@ -273,6 +287,9 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Repetir",
     timeline: "Linha do tempo",
     speed: "Velocidade de reprodução",
+    fullscreen: "Tela cheia",
+    exitFullscreen: "Sair da tela cheia",
+    fullscreenFailed: "Tela cheia não está disponível aqui.",
     beatsLabel: "Cenas",
     beat: (n) => `Cena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagem estática",
@@ -328,6 +345,7 @@ const BEAT_NUMBERS = [1, 2, 3, 4] as const;
 
 export default function AnimatedApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageFrameRef = useRef<HTMLDivElement | null>(null);
   const scrubberRef = useRef<HTMLInputElement | null>(null);
   const playerRef = useRef<ScenePlayer | null>(null);
   const loadSeqRef = useRef(0);
@@ -351,6 +369,8 @@ export default function AnimatedApp() {
   const [activeBeat, setActiveBeat] = useState(1);
   const [clipSupported, setClipSupported] = useState(false);
   const [buildingClip, setBuildingClip] = useState(false);
+  const [fullscreenSupported, setFullscreenSupported] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [statusError, setStatusError] = useState(false);
   const [shareButtonText, setShareButtonText] = useState<string | null>(null);
@@ -521,6 +541,17 @@ export default function AnimatedApp() {
       playerRef.current?.destroy();
       playerRef.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    const frame = stageFrameRef.current;
+    setFullscreenSupported(Boolean(document.fullscreenEnabled));
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(frame) && document.fullscreenElement === frame);
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    handleFullscreenChange();
+    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
   }, []);
 
   useEffect(() => {
@@ -713,6 +744,21 @@ export default function AnimatedApp() {
     }
   }, [activeManifest, reducedMotion, trackSceneEvent]);
 
+  const handleToggleFullscreen = useCallback(async () => {
+    const frame = stageFrameRef.current;
+    if (!frame || !fullscreenSupported) return;
+    try {
+      if (document.fullscreenElement === frame) {
+        await document.exitFullscreen();
+      } else {
+        await frame.requestFullscreen();
+      }
+    } catch {
+      setStatusMessage(copy.fullscreenFailed);
+      setStatusError(true);
+    }
+  }, [copy.fullscreenFailed, fullscreenSupported]);
+
   const handleReplay = useCallback(() => {
     if (reducedMotion || !activeManifest) return;
     playerRef.current?.restart();
@@ -788,6 +834,12 @@ export default function AnimatedApp() {
         jumpToLatest();
         return;
       }
+      if (event.key === "f" || event.key === "F") {
+        if (!fullscreenSupported || !selection.scene) return;
+        event.preventDefault();
+        void handleToggleFullscreen();
+        return;
+      }
       if (event.key === "ArrowLeft" && selection.prevScene) {
         event.preventDefault();
         const prevDate = selection.prevScene.date;
@@ -814,8 +866,10 @@ export default function AnimatedApp() {
     return () => window.removeEventListener("keydown", handleShortcutKey);
   }, [
     activeManifest,
+    fullscreenSupported,
     handleJumpBeat,
     handleReplay,
+    handleToggleFullscreen,
     handleTogglePlay,
     jumpToLatest,
     localeMenuOpen,
@@ -1140,7 +1194,12 @@ export default function AnimatedApp() {
 
         <section className="scene-workspace" aria-label="Animated fortune player">
           <div className="stage-column">
-            <div className="stage-frame" id="stage-frame" aria-describedby="scene-caption">
+            <div
+              ref={stageFrameRef}
+              className="stage-frame"
+              id="stage-frame"
+              aria-describedby="scene-caption"
+            >
               <canvas
                 ref={canvasRef}
                 id="scene-canvas"
@@ -1159,6 +1218,19 @@ export default function AnimatedApp() {
                 hidden={!activeEntry}
                 onClick={handleTogglePlay}
               />
+              <button
+                type="button"
+                id="fullscreen-toggle"
+                className="stage-fullscreen"
+                aria-label={isFullscreen ? copy.exitFullscreen : copy.fullscreen}
+                title={isFullscreen ? copy.exitFullscreen : copy.fullscreen}
+                aria-pressed={isFullscreen}
+                hidden={!fullscreenSupported || !activeEntry}
+                disabled={!activeEntry}
+                onClick={handleToggleFullscreen}
+              >
+                {isFullscreen ? <Minimize aria-hidden="true" /> : <Maximize aria-hidden="true" />}
+              </button>
               <div className="stage-empty" id="stage-empty" hidden={Boolean(activeEntry)}>
                 <span className="stage-empty-cow" aria-hidden="true">
                   (oo)
@@ -1365,6 +1437,12 @@ export default function AnimatedApp() {
                   <kbd data-slot="kbd">→</kbd> {copy.date}
                   {" · "}
                   <kbd data-slot="kbd">T</kbd> {copy.latest}
+                </>
+              ) : null}
+              {fullscreenSupported ? (
+                <>
+                  {" · "}
+                  <kbd data-slot="kbd">F</kbd> {copy.fullscreen}
                 </>
               ) : null}
             </p>
