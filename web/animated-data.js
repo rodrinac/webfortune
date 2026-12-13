@@ -483,6 +483,33 @@ export function clampPlaybackRate(rate) {
   return PLAYBACK_RATES.includes(value) ? value : 1;
 }
 
+export const PLAYBACK_RATE_STORAGE_KEY = "webfortune-playback-rate";
+
+/**
+ * Read the visitor's remembered preview speed. Storage can be unavailable
+ * (private mode, disabled cookies), and a stale or tampered value falls back
+ * to normal speed.
+ */
+export function readStoredPlaybackRate(storage) {
+  try {
+    return clampPlaybackRate(storage?.getItem(PLAYBACK_RATE_STORAGE_KEY));
+  } catch {
+    return 1;
+  }
+}
+
+/**
+ * Remember the visitor's preview speed for later visits. Storage failures are
+ * ignored so playback keeps working in private mode.
+ */
+export function writeStoredPlaybackRate(storage, rate) {
+  try {
+    storage?.setItem(PLAYBACK_RATE_STORAGE_KEY, String(clampPlaybackRate(rate)));
+  } catch {
+    // Private mode or a full quota: keep the in-memory speed.
+  }
+}
+
 /**
  * Advance the preview clock by `deltaMs` at `playbackRate`, wrapping at the
  * scene duration. The exported clip does not use this, so downloads stay 1x.

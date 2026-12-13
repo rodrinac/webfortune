@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
   CAPTION_MIN_PX,
   PLAYBACK_RATES,
+  PLAYBACK_RATE_STORAGE_KEY,
   SCENE_DURATION_MS,
   advancePlayback,
   beatIndexAt,
@@ -23,11 +24,13 @@ import {
   pickCaptionLayout,
   pickHighlightIndices,
   readAnimatedParams,
+  readStoredPlaybackRate,
   resolveStudioApiBase,
   selectActiveScene,
   splitFortuneAttribution,
   utf8ByteLength,
   wrapCaptionLines,
+  writeStoredPlaybackRate,
 } from "../web/animated-data.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -297,6 +300,39 @@ test("playback speed scales elapsed time, wraps at the scene duration, and rejec
   assert.equal(advancePlayback(9000, 1000, 2), 1000);
   assert.equal(advancePlayback(100, -50, 1), 100);
   assert.equal(advancePlayback(100, 50, 1, 0), 150);
+});
+
+test("remembered playback speed round-trips and rejects unavailable or invalid storage", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => values.set(key, value),
+  };
+
+  assert.equal(readStoredPlaybackRate(storage), 1);
+  writeStoredPlaybackRate(storage, "2");
+  assert.equal(values.get(PLAYBACK_RATE_STORAGE_KEY), "2");
+  assert.equal(readStoredPlaybackRate(storage), 2);
+
+  writeStoredPlaybackRate(storage, "1.5");
+  assert.equal(readStoredPlaybackRate(storage), 1.5);
+
+  writeStoredPlaybackRate(storage, 9);
+  assert.equal(readStoredPlaybackRate(storage), 1);
+  values.set(PLAYBACK_RATE_STORAGE_KEY, "fast");
+  assert.equal(readStoredPlaybackRate(storage), 1);
+  assert.equal(readStoredPlaybackRate(undefined), 1);
+
+  const broken = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.equal(readStoredPlaybackRate(broken), 1);
+  assert.doesNotThrow(() => writeStoredPlaybackRate(broken, 2));
 });
 
 test("resolveStudioApiBase uses same-origin /studio/api on production hosts", () => {

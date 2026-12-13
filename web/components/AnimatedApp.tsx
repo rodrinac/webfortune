@@ -38,8 +38,10 @@ import {
   filterPublishedScenes,
   formatPlaybackTime,
   readAnimatedParams,
+  readStoredPlaybackRate,
   selectActiveScene,
   utcToday,
+  writeStoredPlaybackRate,
 } from "../animated-data.js";
 import type {
   PlayerState,
@@ -515,6 +517,9 @@ export default function AnimatedApp() {
         },
       });
       playerRef.current = player;
+      const storedRate = readStoredPlaybackRate(window.localStorage);
+      setPlaybackRate(storedRate);
+      player.setPlaybackRate(storedRate);
       setReducedMotion(player.reducedMotion);
     }
 
@@ -792,6 +797,7 @@ export default function AnimatedApp() {
     const rate = clampPlaybackRate(event.target.value);
     setPlaybackRate(rate);
     playerRef.current?.setPlaybackRate(rate);
+    writeStoredPlaybackRate(window.localStorage, rate);
   }, []);
 
   useEffect(() => {

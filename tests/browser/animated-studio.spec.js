@@ -406,6 +406,11 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await expect(speed).toHaveValue("2");
   await expect(page.locator("#play-label")).toHaveText("Play");
 
+  // The chosen speed is remembered for the next visit.
+  await page.reload();
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(page.locator("#playback-speed")).toHaveValue("2");
+
   // Replay restarts from 0:00 and resumes playback.
   await page.locator("#replay-scene").click();
   await expect(page.locator("#play-label")).toHaveText("Pause");
