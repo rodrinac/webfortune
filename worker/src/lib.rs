@@ -1583,15 +1583,18 @@ mod runtime {
         let Some(plan) = preview::permalink_plan(request.method().as_ref(), query.as_deref())
         else {
             // Non-permalink requests keep the origin body, status, and cache
-            // headers. HTML also gets the security headers; other assets do not.
-            let mut response = Fetch::Request(request).send().await?;
+            // headers, while stripping Cloudflare Access cookies and tokens
+            // before forwarding to GitHub Pages. HTML also gets the security
+            // headers; other assets do not.
+            let upstream = origin_request(&request, None)?;
+            let mut response = Fetch::Request(upstream).send().await?;
             apply_html_security_headers(&mut response, is_studio_path)?;
             return Ok(response);
         };
 
         // Fetch the full document. The client may have sent HEAD or Range;
         // Pages would answer those with no body or a 206 of the static tags.
-        let upstream = origin_document(&request, &plan)?;
+        let upstream = origin_request(&request, Some(&plan))?;
         let mut origin = Fetch::Request(upstream).send().await?;
         let content_type = origin.headers().get("content-type")?.unwrap_or_default();
         if origin.status_code() != 200 || !security::is_html_content_type(&content_type) {
@@ -1632,14 +1635,21 @@ mod runtime {
         maybe_head(response, plan.omit_body)
     }
 
-    /// A GET derived from the incoming request, with preview headers removed,
-    /// so the subrequest still goes to the origin.
-    fn origin_document(request: &Request, plan: &preview::PermalinkPlan) -> Result<Request> {
-        let init = web_sys::RequestInit::new();
-        init.set_method(plan.upstream_method);
-        let edge = web_sys::Request::new_with_request_and_init(request.inner(), &init)
-            .map_err(Error::from)?;
-        for name in plan.strip_headers {
+    /// Builds the upstream origin request derived from the incoming request,
+    /// stripping credential-bearing headers (and permalink range/validator
+    /// headers when a [`preview::PermalinkPlan`] applies) so the subrequest
+    /// still goes to the Pages origin without leaking Cloudflare Access tokens.
+    fn origin_request(request: &Request, plan: Option<&preview::PermalinkPlan>) -> Result<Request> {
+        let edge = match plan {
+            Some(plan) => {
+                let init = web_sys::RequestInit::new();
+                init.set_method(plan.upstream_method);
+                web_sys::Request::new_with_request_and_init(request.inner(), &init)
+            }
+            None => web_sys::Request::new_with_request(request.inner()),
+        }
+        .map_err(Error::from)?;
+        for name in preview::proxy_headers_to_strip(plan) {
             edge.headers().delete(name).map_err(Error::from)?;
         }
         Ok(edge.into())
