@@ -40,15 +40,39 @@ pub fn query_mentions_fortune(query: &str) -> bool {
     })
 }
 
+/// Credential-bearing headers stripped from every request proxied to the
+/// GitHub Pages origin. The static origin never uses cookies or auth tokens,
+/// so stripping them prevents Cloudflare Access session cookies and service
+/// tokens from leaking to GitHub Pages.
+pub const PROXY_CREDENTIAL_HEADERS_TO_STRIP: &[&str] = &[
+    "cookie",
+    "authorization",
+    "cf-access-jwt-assertion",
+    "cf-access-client-id",
+    "cf-access-client-secret",
+];
+
 /// Dropped on the origin fetch for a permalink. `Range` and `If-Range` make
 /// GitHub Pages answer 206 with a slice of the static page. `If-None-Match`
 /// and `If-Modified-Since` make it answer 304 for that same HTML. Either
-/// status skips the meta rewrite, so the fetch always asks for the full document.
-pub const ORIGIN_HEADERS_TO_STRIP: &[&str] =
-    &["range", "if-range", "if-none-match", "if-modified-since"];
+/// status skips the meta rewrite, so the fetch always asks for the full
+/// document. Credential-bearing headers are also stripped before reaching
+/// GitHub Pages.
+pub const ORIGIN_HEADERS_TO_STRIP: &[&str] = &[
+    "range",
+    "if-range",
+    "if-none-match",
+    "if-modified-since",
+    "cookie",
+    "authorization",
+    "cf-access-jwt-assertion",
+    "cf-access-client-id",
+    "cf-access-client-secret",
+];
 
 /// How to load a permalink. `None` means the request is not a preview and
-/// should be forwarded to the origin unchanged, including `Range`.
+/// should be forwarded to the origin with its original method, `Range`, and
+/// cache validators intact (still stripping credential-bearing headers).
 #[derive(Debug, PartialEq, Eq)]
 pub struct PermalinkPlan {
     /// Always GET, so a client HEAD still receives a document to rewrite.
@@ -71,6 +95,17 @@ pub fn permalink_plan(method: &str, query: Option<&str>) -> Option<PermalinkPlan
         omit_body: head,
         strip_headers: ORIGIN_HEADERS_TO_STRIP,
     })
+}
+
+/// Returns the header names to strip before proxying a site request to the
+/// GitHub Pages origin. Plain proxy requests strip only credential-bearing
+/// headers; permalink requests also strip range and cache-validator headers so
+/// GitHub Pages answers with the full 200 HTML document for meta rewriting.
+pub fn proxy_headers_to_strip(plan: Option<&PermalinkPlan>) -> &'static [&'static str] {
+    match plan {
+        Some(plan) => plan.strip_headers,
+        None => PROXY_CREDENTIAL_HEADERS_TO_STRIP,
+    }
 }
 
 pub fn page_url(query: &str) -> String {
@@ -292,7 +327,18 @@ mod tests {
         assert!(!plan.omit_body);
         assert_eq!(
             plan.strip_headers,
-            ["range", "if-range", "if-none-match", "if-modified-since",].as_slice()
+            [
+                "range",
+                "if-range",
+                "if-none-match",
+                "if-modified-since",
+                "cookie",
+                "authorization",
+                "cf-access-jwt-assertion",
+                "cf-access-client-id",
+                "cf-access-client-secret",
+            ]
+            .as_slice()
         );
 
         let headers = [
@@ -324,6 +370,128 @@ mod tests {
         assert!(permalink_plan("HEAD", Some("v=1")).is_none());
         assert!(permalink_plan("POST", query).is_none());
         assert!(permalink_plan("PUT", query).is_none());
+    }
+
+    #[test]
+    fn plain_proxy_strips_credentials_and_keeps_origin_headers() {
+        let strip = proxy_headers_to_strip(None);
+        assert_eq!(strip, PROXY_CREDENTIAL_HEADERS_TO_STRIP);
+        assert_eq!(
+            strip,
+            [
+                "cookie",
+                "authorization",
+                "cf-access-jwt-assertion",
+                "cf-access-client-id",
+                "cf-access-client-secret",
+            ]
+            .as_slice()
+        );
+
+        let headers = [
+            ("Cookie", "CF_Authorization=eyJhbGciOiJSUzI1NiJ9.a.b"),
+            ("COOKIE", "other=value"),
+            ("Authorization", "Bearer secret-token"),
+            ("CF-Access-Jwt-Assertion", "eyJhbGciOiJSUzI1NiJ9.a.b"),
+            ("cf-access-client-id", "client-id.access"),
+            ("Cf-Access-Client-Secret", "client-secret"),
+            ("Range", "bytes=0-524287"),
+            ("If-Range", "\"67abc\""),
+            ("If-None-Match", "\"pages-etag\""),
+            ("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            ("User-Agent", "Mozilla/5.0"),
+            ("Accept", "text/html,application/xhtml+xml"),
+            ("Accept-Language", "en-US,en;q=0.9"),
+            ("Sec-Fetch-Dest", "document"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "same-origin"),
+        ];
+
+        // Non-permalink GET, HEAD, and POST requests all resolve to `None` and
+        // forward only non-credential headers.
+        for plan in [
+            permalink_plan("GET", None),
+            permalink_plan("GET", Some("locale=pt")),
+            permalink_plan("HEAD", None),
+            permalink_plan("POST", Some("fortune=brasil-2126")),
+        ] {
+            assert!(plan.is_none());
+            let upstream = forwarded(&headers, proxy_headers_to_strip(plan.as_ref()));
+            assert_eq!(
+                upstream,
+                [
+                    ("Range", "bytes=0-524287"),
+                    ("If-Range", "\"67abc\""),
+                    ("If-None-Match", "\"pages-etag\""),
+                    ("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+                    ("User-Agent", "Mozilla/5.0"),
+                    ("Accept", "text/html,application/xhtml+xml"),
+                    ("Accept-Language", "en-US,en;q=0.9"),
+                    ("Sec-Fetch-Dest", "document"),
+                    ("Sec-Fetch-Mode", "navigate"),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn permalink_proxy_strips_credentials_and_validators_case_insensitively() {
+        let headers = [
+            ("Cookie", "CF_Authorization=eyJhbGciOiJSUzI1NiJ9.a.b"),
+            ("AUTHORIZATION", "Bearer secret-token"),
+            ("Cf-Access-JWT-Assertion", "eyJhbGciOiJSUzI1NiJ9.a.b"),
+            ("CF-ACCESS-CLIENT-ID", "client-id.access"),
+            ("cf-access-client-secret", "client-secret"),
+            ("Range", "bytes=0-524287"),
+            ("If-Range", "\"67abc\""),
+            ("If-None-Match", "\"pages-etag\""),
+            ("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT"),
+            ("User-Agent", "facebookexternalhit/1.1"),
+            ("Accept", "text/html"),
+            ("Accept-Language", "pt-BR,pt;q=0.9"),
+            ("Sec-Fetch-Dest", "document"),
+            ("Sec-Fetch-Mode", "navigate"),
+            ("Sec-Fetch-Site", "none"),
+        ];
+
+        for method in ["GET", "HEAD"] {
+            let plan = permalink_plan(method, Some("locale=pt&fortune=brasil-2126"))
+                .expect("permalink plan");
+            let strip = proxy_headers_to_strip(Some(&plan));
+            assert_eq!(strip, ORIGIN_HEADERS_TO_STRIP);
+            let upstream = forwarded(&headers, strip);
+            assert_eq!(
+                upstream,
+                [
+                    ("User-Agent", "facebookexternalhit/1.1"),
+                    ("Accept", "text/html"),
+                    ("Accept-Language", "pt-BR,pt;q=0.9"),
+                    ("Sec-Fetch-Dest", "document"),
+                    ("Sec-Fetch-Mode", "navigate"),
+                    ("Sec-Fetch-Site", "none"),
+                ]
+            );
+        }
+
+        // Every credential header stripped on plain proxy requests must also be
+        // stripped on permalink fetches, and all header names stay lowercase
+        // with no duplicates.
+        for &cred in PROXY_CREDENTIAL_HEADERS_TO_STRIP {
+            assert!(
+                ORIGIN_HEADERS_TO_STRIP.contains(&cred),
+                "missing credential header {cred} in ORIGIN_HEADERS_TO_STRIP"
+            );
+        }
+        for list in [PROXY_CREDENTIAL_HEADERS_TO_STRIP, ORIGIN_HEADERS_TO_STRIP] {
+            for (index, &name) in list.iter().enumerate() {
+                assert_eq!(name, name.to_ascii_lowercase());
+                assert!(
+                    !list[index + 1..].contains(&name),
+                    "duplicate header {name}"
+                );
+            }
+        }
     }
 
     #[test]
