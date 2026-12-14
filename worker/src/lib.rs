@@ -14,6 +14,9 @@ mod runtime {
     use std::rc::Rc;
 
     use serde_json::Value;
+    use worker::js_sys::{Reflect, Uint8Array};
+    use worker::wasm_bindgen::{JsCast, JsValue};
+    use worker::wasm_bindgen_futures::JsFuture;
     use worker::{
         event, js_sys, web_sys, Bucket, Cache, Context, Env, Error, Fetch, Fetcher, HttpMetadata,
         Request, Response, ResponseBody, Result,
@@ -354,6 +357,22 @@ mod runtime {
         ) {
             return studio_text_response(reply, request, env, method, allow);
         }
+        if let Some(policy) = scenes::studio_write_policy(&route) {
+            if let Some(max_bytes) = policy.max_body_bytes {
+                let content_length = request.headers().get("content-length")?;
+                if let Err(err) =
+                    scenes::validate_content_length(content_length.as_deref(), max_bytes)
+                {
+                    return studio_text_response(
+                        err.into_reply(),
+                        request,
+                        env,
+                        method,
+                        policy.allow_methods,
+                    );
+                }
+            }
+        }
 
         let today = utc_calendar_date();
         match route {
@@ -610,6 +629,96 @@ mod runtime {
         })
     }
 
+    /// Read a request body up to `max_bytes`, pre-checking `Content-Length` and
+    /// streaming the `ReadableStream` chunk by chunk so oversized payloads are
+    /// rejected with `413` before buffering past the cap.
+    async fn read_bounded_bytes(
+        request: &mut Request,
+        max_bytes: usize,
+    ) -> std::result::Result<Vec<u8>, Reply> {
+        let content_length_header = request
+            .headers()
+            .get("content-length")
+            .map_err(|_| scenes::studio_error(400, "Invalid Content-Length header."))?;
+        let content_length =
+            scenes::validate_content_length(content_length_header.as_deref(), max_bytes)
+                .map_err(scenes::BodyLimitError::into_reply)?;
+
+        let Some(stream) = request.inner().body() else {
+            return Ok(Vec::new());
+        };
+        if request.inner().body_used() {
+            return Err(scenes::studio_error(
+                400,
+                "Request body was already consumed.",
+            ));
+        }
+
+        let reader = web_sys::ReadableStreamDefaultReader::new(&stream)
+            .map_err(|_| scenes::studio_error(400, "Unable to read request body."))?;
+        let mut buffer = scenes::BoundedBodyBuffer::new(max_bytes, content_length);
+
+        let done_key = JsValue::from_str("done");
+        let value_key = JsValue::from_str("value");
+
+        loop {
+            let chunk_result = match JsFuture::from(reader.read()).await {
+                Ok(res) => res,
+                Err(_) => {
+                    let _ = JsFuture::from(reader.cancel()).await;
+                    reader.release_lock();
+                    return Err(scenes::studio_error(400, "Failed to read request body."));
+                }
+            };
+
+            let done = Reflect::get(&chunk_result, &done_key)
+                .ok()
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if done {
+                break;
+            }
+
+            let value = Reflect::get(&chunk_result, &value_key).unwrap_or(JsValue::UNDEFINED);
+            if value.is_undefined() || value.is_null() {
+                continue;
+            }
+            let chunk = match value.dyn_into::<Uint8Array>() {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    let _ = JsFuture::from(reader.cancel()).await;
+                    reader.release_lock();
+                    return Err(scenes::studio_error(400, "Malformed request body stream."));
+                }
+            };
+
+            let chunk_len = chunk.length() as usize;
+            if chunk_len == 0 {
+                continue;
+            }
+            match buffer.allocate_chunk_mut(chunk_len) {
+                Ok(dst) => chunk.copy_to(dst),
+                Err(err) => {
+                    let _ = JsFuture::from(reader.cancel()).await;
+                    reader.release_lock();
+                    return Err(err.into_reply());
+                }
+            }
+        }
+
+        reader.release_lock();
+        Ok(buffer.into_bytes())
+    }
+
+    async fn read_bounded_text(
+        request: &mut Request,
+        max_bytes: usize,
+    ) -> std::result::Result<String, Reply> {
+        let bytes = read_bounded_bytes(request, max_bytes).await?;
+        String::from_utf8(bytes)
+            .map_err(|_| scenes::studio_error(400, "Request body must be valid UTF-8."))
+    }
+
     async fn generate_beats_for_target(
         target: &ValidatedBeatsTarget,
         fortune_body: &str,
@@ -669,7 +778,12 @@ mod runtime {
         method: &str,
     ) -> Result<Response> {
         const ALLOW: &str = "POST, OPTIONS";
-        let body = request.text().await.unwrap_or_default();
+        let body = match read_bounded_text(request, scenes::MAX_STUDIO_JSON_BYTES).await {
+            Ok(body) => body,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, ALLOW);
+            }
+        };
         let req_payload: GenerateBeatsRequest = match serde_json::from_str(&body) {
             Ok(p) => p,
             Err(_) => {
@@ -751,7 +865,12 @@ mod runtime {
         today: &str,
     ) -> Result<Response> {
         const ALLOW: &str = "POST, OPTIONS";
-        let body = request.text().await.unwrap_or_default();
+        let body = match read_bounded_text(request, scenes::MAX_STUDIO_JSON_BYTES).await {
+            Ok(body) => body,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, ALLOW);
+            }
+        };
         let req_payload: PrefillRequest = match serde_json::from_str(&body) {
             Ok(p) => p,
             Err(_) => {
@@ -906,7 +1025,12 @@ mod runtime {
                 return studio_text_response(reply, request, env, method, "GET, POST, OPTIONS");
             }
         };
-        let body = request.text().await.unwrap_or_default();
+        let body = match read_bounded_text(request, scenes::MAX_STUDIO_JSON_BYTES).await {
+            Ok(body) => body,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, POST, OPTIONS");
+            }
+        };
         let req_payload: CreateDraftRequest = match serde_json::from_str(&body) {
             Ok(p) => p,
             Err(_) => {
@@ -1133,7 +1257,12 @@ mod runtime {
                 "GET, PUT, OPTIONS",
             );
         };
-        let bytes = request.bytes().await.unwrap_or_default();
+        let bytes = match read_bounded_bytes(request, scenes::MAX_FRAME_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "GET, PUT, OPTIONS");
+            }
+        };
         if !scenes::is_valid_jpeg(&bytes) {
             return studio_text_response(
                 scenes::studio_error(400, "Frame must be a valid 1080x1920 JPEG (max 4 MiB)."),
@@ -1192,7 +1321,12 @@ mod runtime {
                 return studio_text_response(reply, request, env, method, "POST, OPTIONS");
             }
         };
-        let body = request.text().await.unwrap_or_default();
+        let body = match read_bounded_text(request, scenes::MAX_STUDIO_JSON_BYTES).await {
+            Ok(body) => body,
+            Err(reply) => {
+                return studio_text_response(reply, request, env, method, "POST, OPTIONS");
+            }
+        };
         let payload: PublishDraftRequest = match serde_json::from_str(&body) {
             Ok(p) => p,
             Err(_) => {
