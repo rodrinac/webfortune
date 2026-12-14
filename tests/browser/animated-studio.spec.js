@@ -1,10 +1,4 @@
-import { test, expect } from "./fixtures.js";
-
-// Valid tiny 1x1 JPEG bytes (SOI + APP0 + DQT + SOF0 + DHT + SOS + EOI).
-const TINY_JPEG = Buffer.from(
-  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
-  "base64",
-);
+import { test, expect, FRAME_JPEG } from "./fixtures.js";
 
 const MURPHY_38_TEXT =
   "Allradantrieb bedeutet, daÃŸ man mit seinem Wagen erst dort\nsteckenbleibt, wo kein Abschleppwagen mehr hinkommt.";
@@ -28,7 +22,7 @@ async function mockAnimatedScenes(page, scenes, manifests) {
       return route.fulfill({
         status: 200,
         contentType: "image/jpeg",
-        body: TINY_JPEG,
+        body: FRAME_JPEG,
       });
     }
     return route.fulfill({ status: 404, body: "Not found" });
@@ -67,7 +61,7 @@ test("default home / serves animated page with minimal day-1 filters, verbatim Ã
       frames: [1, 2, 3, 4].map((index) => ({
         index,
         file: `frame-${index}.jpg`,
-        bytes: TINY_JPEG.length,
+        bytes: FRAME_JPEG.length,
       })),
     },
   };
@@ -791,7 +785,7 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
       return route.fulfill({ json: draft });
     }
     if (frameMatch && req.method() === "GET") {
-      return route.fulfill({ contentType: "image/jpeg", body: TINY_JPEG });
+      return route.fulfill({ contentType: "image/jpeg", body: FRAME_JPEG });
     }
     const publishMatch = path.match(/^\/studio\/drafts\/([^/]+)\/publish$/);
     if (publishMatch && req.method() === "POST") {
@@ -839,7 +833,7 @@ test("private /studio/ creates a draft, uploads 4 JPEGs, reviews, and publishes"
     await page.locator(`input[data-frame="${n}"]`).setInputFiles({
       name: `frame-${n}.jpg`,
       mimeType: "image/jpeg",
-      buffer: TINY_JPEG,
+      buffer: FRAME_JPEG,
     });
     await expect(page.locator(`#frame-state-${n}`)).toHaveText("Uploaded");
   }
