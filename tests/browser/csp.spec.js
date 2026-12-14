@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startPreviewServer } from "../../scripts/preview-server.mjs";
-import { test, expect } from "./fixtures.js";
+import { test, expect, FRAME_JPEG } from "./fixtures.js";
 
 function directive(policy, name) {
   return (
@@ -30,12 +30,6 @@ async function listCssFiles(dir) {
   }
   return files;
 }
-
-// Valid tiny 1x1 JPEG bytes (SOI + APP0 + DQT + SOF0 + DHT + SOS + EOI).
-const TINY_JPEG = Buffer.from(
-  "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=",
-  "base64",
-);
 
 async function mockAnimatedApi(page) {
   const scene = {
@@ -63,7 +57,7 @@ async function mockAnimatedApi(page) {
           frames: [1, 2, 3, 4].map((index) => ({
             index,
             file: `frame-${index}.jpg`,
-            bytes: TINY_JPEG.length,
+            bytes: FRAME_JPEG.length,
           })),
         },
       });
@@ -72,7 +66,7 @@ async function mockAnimatedApi(page) {
       return route.fulfill({
         status: 200,
         contentType: "image/jpeg",
-        body: TINY_JPEG,
+        body: FRAME_JPEG,
       });
     }
     return route.fulfill({ status: 404, body: "Not found" });

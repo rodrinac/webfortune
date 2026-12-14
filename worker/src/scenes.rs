@@ -15,6 +15,11 @@ pub const INDEX_VERSION: u8 = 1;
 pub const MAX_FORTUNE_BYTES: usize = 160;
 pub const FRAME_COUNT: u8 = 4;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+/// Expected scene frame dimensions (matches `EXPORT_WIDTH` / `EXPORT_HEIGHT` in `web/animated-data.js`).
+pub const FRAME_WIDTH: u16 = 1080;
+pub const FRAME_HEIGHT: u16 = 1920;
+/// Explicit decoded pixel-count budget (defense in depth against decompression bombs).
+pub const MAX_FRAME_PIXELS: u64 = (FRAME_WIDTH as u64) * (FRAME_HEIGHT as u64);
 pub const MAX_BEAT_BYTES: usize = 400;
 pub const MAX_ALT_BYTES: usize = 240;
 
@@ -345,13 +350,275 @@ pub fn parse_frame_filename(file: &str) -> Option<u8> {
     parse_frame_number(rest)
 }
 
-/// Validates JPEG magic bytes (`FF D8 FF`) and size bounds (1 byte ..= 4 MiB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JpegDimensions {
+    pub width: u16,
+    pub height: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JpegValidationError {
+    InvalidLength,
+    MissingSoi,
+    InvalidMarker,
+    UnsupportedSof,
+    DuplicateSof,
+    MissingSof,
+    TruncatedSegment,
+    InvalidSegmentLength,
+    InvalidSof,
+    InvalidSos,
+    PixelBudgetExceeded,
+    WrongDimensions,
+    TruncatedScan,
+    MissingScan,
+    MissingEoi,
+    TrailingData,
+}
+
+/// Validates that `bytes` is a structurally sound baseline, extended-sequential,
+/// or progressive JPEG (`SOF0`/`SOF1`/`SOF2`) of exact dimensions `1080x1920`,
+/// within `MAX_FRAME_BYTES` and `MAX_FRAME_PIXELS`, terminated cleanly by `EOI`
+/// with no trailing polyglot payload.
+pub fn validate_jpeg(bytes: &[u8]) -> std::result::Result<JpegDimensions, JpegValidationError> {
+    if bytes.len() < 4 || bytes.len() > MAX_FRAME_BYTES {
+        return Err(JpegValidationError::InvalidLength);
+    }
+    if bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err(JpegValidationError::MissingSoi);
+    }
+
+    let mut pos = 2usize;
+    let mut sof_dimensions: Option<JpegDimensions> = None;
+    let mut sof_components: u8 = 0;
+    let mut scan_count: usize = 0;
+
+    while pos < bytes.len() {
+        if bytes[pos] != 0xFF {
+            return Err(JpegValidationError::InvalidMarker);
+        }
+        // ITU-T T.81 B.1.1.2: any marker may be preceded by fill 0xFF bytes.
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(JpegValidationError::MissingEoi);
+        }
+        let marker = bytes[pos];
+        pos += 1;
+
+        match marker {
+            // 0x00 is byte-stuffing inside scans only; SOI (0xD8) is only valid at offset 0.
+            0x00 | 0xD8 => return Err(JpegValidationError::InvalidMarker),
+
+            // EOI: image must contain a valid SOF, at least one scan, and no trailing bytes.
+            0xD9 => {
+                let Some(dims) = sof_dimensions else {
+                    return Err(JpegValidationError::MissingSof);
+                };
+                if scan_count == 0 {
+                    return Err(JpegValidationError::MissingScan);
+                }
+                if pos != bytes.len() {
+                    return Err(JpegValidationError::TrailingData);
+                }
+                return Ok(dims);
+            }
+
+            // Standalone (length-less) markers per ITU-T T.81 Table B.1: TEM and RST0..RST7.
+            0x01 | 0xD0..=0xD7 => continue,
+
+            // Start of Frame: baseline (SOF0), extended sequential (SOF1), progressive (SOF2).
+            0xC0..=0xC2 => {
+                if sof_dimensions.is_some() {
+                    return Err(JpegValidationError::DuplicateSof);
+                }
+                let payload = read_jpeg_segment_payload(bytes, &mut pos)?;
+                let (dims, components) = parse_sof_payload(marker, payload)?;
+                sof_dimensions = Some(dims);
+                sof_components = components;
+            }
+
+            // Lossless, differential, arithmetic, and hierarchical SOF markers.
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xDE => {
+                return Err(JpegValidationError::UnsupportedSof);
+            }
+
+            // Start of Scan (SOS): requires a preceding SOF, followed by entropy-coded data.
+            0xDA => {
+                if sof_dimensions.is_none() {
+                    return Err(JpegValidationError::MissingSof);
+                }
+                let payload = read_jpeg_segment_payload(bytes, &mut pos)?;
+                validate_sos_payload(payload, sof_components)?;
+                scan_count += 1;
+                skip_entropy_scan(bytes, &mut pos)?;
+            }
+
+            // Standard length-prefixed marker segments:
+            // DHT (0xC4), DQT (0xDB), DRI (0xDD), APP0..APP15 (0xE0..=0xEF), COM (0xFE).
+            0xC4 | 0xDB | 0xDD | 0xE0..=0xEF | 0xFE => {
+                let payload = read_jpeg_segment_payload(bytes, &mut pos)?;
+                if marker == 0xDD && payload.len() != 2 {
+                    return Err(JpegValidationError::InvalidSegmentLength);
+                }
+            }
+
+            _ => return Err(JpegValidationError::InvalidMarker),
+        }
+    }
+
+    Err(JpegValidationError::MissingEoi)
+}
+
+fn read_jpeg_segment_payload<'a>(
+    bytes: &'a [u8],
+    pos: &mut usize,
+) -> std::result::Result<&'a [u8], JpegValidationError> {
+    if bytes.len().saturating_sub(*pos) < 2 {
+        return Err(JpegValidationError::TruncatedSegment);
+    }
+    let seg_len = usize::from(u16::from_be_bytes([bytes[*pos], bytes[*pos + 1]]));
+    if seg_len < 2 {
+        return Err(JpegValidationError::InvalidSegmentLength);
+    }
+    let payload_start = *pos + 2;
+    let payload_len = seg_len - 2;
+    let Some(segment_end) = payload_start.checked_add(payload_len) else {
+        return Err(JpegValidationError::TruncatedSegment);
+    };
+    if segment_end > bytes.len() {
+        return Err(JpegValidationError::TruncatedSegment);
+    }
+    *pos = segment_end;
+    Ok(&bytes[payload_start..segment_end])
+}
+
+fn parse_sof_payload(
+    marker: u8,
+    payload: &[u8],
+) -> std::result::Result<(JpegDimensions, u8), JpegValidationError> {
+    if payload.len() < 6 {
+        return Err(JpegValidationError::InvalidSof);
+    }
+    let precision = payload[0];
+    let valid_precision = match marker {
+        0xC0 => precision == 8,
+        0xC1 | 0xC2 => matches!(precision, 8 | 12),
+        _ => false,
+    };
+    if !valid_precision {
+        return Err(JpegValidationError::InvalidSof);
+    }
+
+    let height = u16::from_be_bytes([payload[1], payload[2]]);
+    let width = u16::from_be_bytes([payload[3], payload[4]]);
+    let components = payload[5];
+    if components == 0 || payload.len() != 6 + 3 * usize::from(components) {
+        return Err(JpegValidationError::InvalidSof);
+    }
+    for comp in payload[6..].as_chunks::<3>().0 {
+        let h_samp = comp[1] >> 4;
+        let v_samp = comp[1] & 0x0F;
+        let q_table = comp[2];
+        if !(1..=4).contains(&h_samp) || !(1..=4).contains(&v_samp) || q_table > 3 {
+            return Err(JpegValidationError::InvalidSof);
+        }
+    }
+
+    if width == 0 || height == 0 {
+        return Err(JpegValidationError::WrongDimensions);
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_FRAME_PIXELS {
+        return Err(JpegValidationError::PixelBudgetExceeded);
+    }
+    if width != FRAME_WIDTH || height != FRAME_HEIGHT {
+        return Err(JpegValidationError::WrongDimensions);
+    }
+
+    Ok((JpegDimensions { width, height }, components))
+}
+
+fn validate_sos_payload(
+    payload: &[u8],
+    sof_components: u8,
+) -> std::result::Result<(), JpegValidationError> {
+    if payload.len() < 4 {
+        return Err(JpegValidationError::InvalidSos);
+    }
+    let ns = payload[0];
+    if ns == 0 || ns > 4 || ns > sof_components {
+        return Err(JpegValidationError::InvalidSos);
+    }
+    if payload.len() != 4 + 2 * usize::from(ns) {
+        return Err(JpegValidationError::InvalidSos);
+    }
+    for comp in payload[1..1 + 2 * usize::from(ns)].as_chunks::<2>().0 {
+        let dc_table = comp[1] >> 4;
+        let ac_table = comp[1] & 0x0F;
+        if dc_table > 3 || ac_table > 3 {
+            return Err(JpegValidationError::InvalidSos);
+        }
+    }
+    let ss = payload[1 + 2 * usize::from(ns)];
+    let se = payload[2 + 2 * usize::from(ns)];
+    if ss > 63 || se > 63 || ss > se {
+        return Err(JpegValidationError::InvalidSos);
+    }
+    Ok(())
+}
+
+fn skip_entropy_scan(
+    bytes: &[u8],
+    pos: &mut usize,
+) -> std::result::Result<(), JpegValidationError> {
+    let mut saw_data_or_rst = false;
+    while *pos < bytes.len() {
+        if bytes[*pos] != 0xFF {
+            saw_data_or_rst = true;
+            *pos += 1;
+            continue;
+        }
+        if *pos + 1 >= bytes.len() {
+            return Err(JpegValidationError::TruncatedScan);
+        }
+        if bytes[*pos + 1] == 0x00 {
+            // Byte-stuffed literal 0xFF within entropy-coded scan data.
+            saw_data_or_rst = true;
+            *pos += 2;
+            continue;
+        }
+        while *pos < bytes.len() && bytes[*pos] == 0xFF {
+            *pos += 1;
+        }
+        if *pos >= bytes.len() {
+            return Err(JpegValidationError::TruncatedScan);
+        }
+        let marker = bytes[*pos];
+        if marker == 0x00 {
+            return Err(JpegValidationError::InvalidMarker);
+        }
+        if (0xD0..=0xD7).contains(&marker) {
+            // Restart markers RST0..RST7 stay within the current entropy-coded scan.
+            saw_data_or_rst = true;
+            *pos += 1;
+            continue;
+        }
+        if !saw_data_or_rst {
+            return Err(JpegValidationError::TruncatedScan);
+        }
+        // Rewind to the single 0xFF right before `marker` so the outer loop parses it in O(1).
+        *pos -= 1;
+        return Ok(());
+    }
+    Err(JpegValidationError::TruncatedScan)
+}
+
+/// Validates JPEG structure, exact `1080x1920` dimensions, size bounds (<= 4 MiB),
+/// and absence of trailing polyglot bytes after EOI.
 pub fn is_valid_jpeg(bytes: &[u8]) -> bool {
-    bytes.len() >= 4
-        && bytes.len() <= MAX_FRAME_BYTES
-        && bytes[0] == 0xFF
-        && bytes[1] == 0xD8
-        && bytes[2] == 0xFF
+    validate_jpeg(bytes).is_ok()
 }
 
 /// Returns true if `date` (`YYYY-MM-DD`) is on or before `today_utc`.
@@ -993,12 +1260,373 @@ mod tests {
         assert!(!is_valid_iso_date("2026-1-01"));
     }
 
+    fn push_jpeg_segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+        out.push(0xFF);
+        out.push(marker);
+        let len = u16::try_from(payload.len() + 2).expect("test segment fits in u16");
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(payload);
+    }
+
+    fn sof_payload(width: u16, height: u16, components: u8) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(6 + 3 * usize::from(components));
+        payload.push(8); // 8-bit precision
+        payload.extend_from_slice(&height.to_be_bytes());
+        payload.extend_from_slice(&width.to_be_bytes());
+        payload.push(components);
+        for id in 1..=components {
+            payload.extend_from_slice(&[id, 0x11, 0x00]);
+        }
+        payload
+    }
+
+    fn sos_payload(components: u8, ss: u8, se: u8) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(4 + 2 * usize::from(components));
+        payload.push(components);
+        for id in 1..=components {
+            payload.extend_from_slice(&[id, 0x00]);
+        }
+        payload.extend_from_slice(&[ss, se, 0x00]);
+        payload
+    }
+
+    fn build_test_jpeg(sof_marker: u8, width: u16, height: u16) -> Vec<u8> {
+        let mut jpeg = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut jpeg,
+            0xE0,
+            b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x00\x00",
+        );
+        let mut dqt = vec![0x00];
+        dqt.extend_from_slice(&[16u8; 64]);
+        push_jpeg_segment(&mut jpeg, 0xDB, &dqt);
+        push_jpeg_segment(&mut jpeg, sof_marker, &sof_payload(width, height, 3));
+        push_jpeg_segment(
+            &mut jpeg,
+            0xC4,
+            &[0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00],
+        );
+        push_jpeg_segment(&mut jpeg, 0xDA, &sos_payload(3, 0, 63));
+        // Entropy-coded scan data with byte-stuffed 0xFF 0x00 and restart marker RST0.
+        jpeg.extend_from_slice(&[0x12, 0x34, 0xFF, 0x00, 0x56, 0xFF, 0xD0, 0x78]);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        jpeg
+    }
+
     #[test]
-    fn jpeg_validation_enforces_magic_bytes_and_size_limit() {
-        assert!(is_valid_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00]));
-        assert!(!is_valid_jpeg(&[0x89, 0x50, 0x4E, 0x47])); // PNG
-        assert!(!is_valid_jpeg(&[0xFF, 0xD8]));
-        assert!(!is_valid_jpeg(&vec![0xFF; MAX_FRAME_BYTES + 1]));
+    fn jpeg_validation_accepts_valid_baseline_extended_and_progressive_1080x1920() {
+        let baseline = build_test_jpeg(0xC0, FRAME_WIDTH, FRAME_HEIGHT);
+        assert_eq!(
+            validate_jpeg(&baseline),
+            Ok(JpegDimensions {
+                width: FRAME_WIDTH,
+                height: FRAME_HEIGHT
+            })
+        );
+        assert!(is_valid_jpeg(&baseline));
+
+        // Extended sequential (SOF1) with fill 0xFF bytes and standalone TEM (0x01) marker.
+        let mut extended = vec![0xFF, 0xD8, 0xFF, 0xFF, 0x01, 0xFF, 0xFF];
+        push_jpeg_segment(
+            &mut extended,
+            0xC1,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut extended, 0xDA, &sos_payload(1, 0, 63));
+        extended.extend_from_slice(&[0xAA, 0xFF, 0x00, 0xBB, 0xFF, 0xFF, 0xD9]);
+        assert!(is_valid_jpeg(&extended));
+
+        // Progressive (SOF2) multi-scan JPEG with EXIF APP1 containing an embedded 160x120 thumbnail,
+        // DRI, multiple DHT/SOS scans, restart markers, and EOI.
+        let mut embedded_thumb = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut embedded_thumb, 0xC0, &sof_payload(160, 120, 3));
+        embedded_thumb.extend_from_slice(&[0xFF, 0xD9]);
+        let mut exif_payload = b"Exif\0\0".to_vec();
+        exif_payload.extend_from_slice(&embedded_thumb);
+
+        let mut progressive = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut progressive, 0xE1, &exif_payload);
+        push_jpeg_segment(&mut progressive, 0xDB, &[0x00; 65]);
+        push_jpeg_segment(&mut progressive, 0xDD, &16u16.to_be_bytes());
+        push_jpeg_segment(
+            &mut progressive,
+            0xC2,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 3),
+        );
+        push_jpeg_segment(&mut progressive, 0xC4, &[0x00; 18]);
+        push_jpeg_segment(&mut progressive, 0xDA, &sos_payload(3, 0, 0));
+        progressive.extend_from_slice(&[0x11, 0xFF, 0x00, 0x22]);
+        push_jpeg_segment(&mut progressive, 0xC4, &[0x10; 18]);
+        push_jpeg_segment(&mut progressive, 0xDA, &sos_payload(1, 1, 63));
+        progressive.extend_from_slice(&[0x33, 0xFF, 0xD1, 0x44, 0xFF, 0xD7, 0x55]);
+        progressive.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&progressive),
+            Ok(JpegDimensions {
+                width: FRAME_WIDTH,
+                height: FRAME_HEIGHT
+            })
+        );
+    }
+
+    #[test]
+    fn jpeg_validation_rejects_wrong_dimensions_and_oversized_pixel_budget() {
+        // Swapped orientation (landscape 1920x1080) has the exact same pixel count but wrong aspect.
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC0, 1920, 1080)),
+            Err(JpegValidationError::WrongDimensions)
+        );
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC0, 1, 1)),
+            Err(JpegValidationError::WrongDimensions)
+        );
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC0, 0, 0)),
+            Err(JpegValidationError::WrongDimensions)
+        );
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC0, FRAME_WIDTH, 0)),
+            Err(JpegValidationError::WrongDimensions)
+        );
+
+        // Decompression bomb dimensions exceed MAX_FRAME_PIXELS.
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC0, 16384, 16384)),
+            Err(JpegValidationError::PixelBudgetExceeded)
+        );
+        assert_eq!(
+            validate_jpeg(&build_test_jpeg(0xC2, FRAME_WIDTH + 1, FRAME_HEIGHT)),
+            Err(JpegValidationError::PixelBudgetExceeded)
+        );
+    }
+
+    #[test]
+    fn jpeg_validation_rejects_missing_duplicate_and_unsupported_sof() {
+        // Missing SOF before SOS.
+        let mut missing_sof = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut missing_sof, 0xDA, &sos_payload(1, 0, 63));
+        missing_sof.extend_from_slice(&[0x12, 0x34, 0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&missing_sof),
+            Err(JpegValidationError::MissingSof)
+        );
+
+        // Missing SOF before EOI.
+        let mut soi_app_eoi = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut soi_app_eoi, 0xE0, b"JFIF\0");
+        soi_app_eoi.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&soi_app_eoi),
+            Err(JpegValidationError::MissingSof)
+        );
+
+        // Duplicate conflicting SOF before SOS.
+        let mut duplicate_sof = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut duplicate_sof,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 3),
+        );
+        push_jpeg_segment(&mut duplicate_sof, 0xC0, &sof_payload(16384, 16384, 3));
+        push_jpeg_segment(&mut duplicate_sof, 0xDA, &sos_payload(3, 0, 63));
+        duplicate_sof.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&duplicate_sof),
+            Err(JpegValidationError::DuplicateSof)
+        );
+
+        // Duplicate SOF after SOS (multi-frame smuggling attempt).
+        let mut sof_after_sos = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut sof_after_sos,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut sof_after_sos, 0xDA, &sos_payload(1, 0, 63));
+        sof_after_sos.extend_from_slice(&[0x12, 0x34]);
+        push_jpeg_segment(
+            &mut sof_after_sos,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        sof_after_sos.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&sof_after_sos),
+            Err(JpegValidationError::DuplicateSof)
+        );
+
+        // Unsupported SOF markers (lossless SOF3, arithmetic SOF9, hierarchical DHP).
+        for unsupported in [0xC3u8, 0xC9, 0xDE] {
+            let mut jpeg = vec![0xFF, 0xD8];
+            push_jpeg_segment(
+                &mut jpeg,
+                unsupported,
+                &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 3),
+            );
+            jpeg.extend_from_slice(&[0xFF, 0xD9]);
+            assert_eq!(
+                validate_jpeg(&jpeg),
+                Err(JpegValidationError::UnsupportedSof)
+            );
+        }
+    }
+
+    #[test]
+    fn jpeg_validation_rejects_truncation_missing_scan_and_invalid_segments() {
+        // Legacy magic-byte-only payload and non-JPEG formats are rejected.
+        assert!(!is_valid_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00]));
+        assert_eq!(
+            validate_jpeg(&[0x89, 0x50, 0x4E, 0x47]),
+            Err(JpegValidationError::MissingSoi)
+        );
+        assert_eq!(
+            validate_jpeg(&[0xFF, 0xD8]),
+            Err(JpegValidationError::InvalidLength)
+        );
+        assert_eq!(validate_jpeg(&[]), Err(JpegValidationError::InvalidLength));
+
+        // Segment declaring length past end of buffer.
+        assert_eq!(
+            validate_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x20, 0x01, 0x02]),
+            Err(JpegValidationError::TruncatedSegment)
+        );
+
+        // Segment declaring invalid length < 2.
+        assert_eq!(
+            validate_jpeg(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]),
+            Err(JpegValidationError::InvalidSegmentLength)
+        );
+
+        // DRI with wrong length (must be 4 bytes total -> 2-byte payload).
+        let mut bad_dri = vec![0xFF, 0xD8];
+        push_jpeg_segment(&mut bad_dri, 0xDD, &[0x00, 0x01, 0x02]);
+        assert_eq!(
+            validate_jpeg(&bad_dri),
+            Err(JpegValidationError::InvalidSegmentLength)
+        );
+
+        // SOF followed directly by EOI without any SOS scan.
+        let mut no_scan = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut no_scan,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 3),
+        );
+        no_scan.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&no_scan),
+            Err(JpegValidationError::MissingScan)
+        );
+
+        // Empty scan (SOS immediately followed by EOI).
+        let mut empty_scan = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut empty_scan,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 3),
+        );
+        push_jpeg_segment(&mut empty_scan, 0xDA, &sos_payload(3, 0, 63));
+        empty_scan.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&empty_scan),
+            Err(JpegValidationError::TruncatedScan)
+        );
+
+        // Truncated scan / missing EOI.
+        let valid = build_test_jpeg(0xC0, FRAME_WIDTH, FRAME_HEIGHT);
+        assert_eq!(
+            validate_jpeg(&valid[..valid.len() - 2]),
+            Err(JpegValidationError::TruncatedScan)
+        );
+        assert_eq!(
+            validate_jpeg(&valid[..valid.len() - 1]),
+            Err(JpegValidationError::TruncatedScan)
+        );
+
+        // Invalid fill-byte + 0x00 inside scan (FF FF 00 is not valid byte stuffing).
+        let mut bad_stuffing = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut bad_stuffing,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut bad_stuffing, 0xDA, &sos_payload(1, 0, 63));
+        bad_stuffing.extend_from_slice(&[0x12, 0xFF, 0xFF, 0x00, 0x34, 0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&bad_stuffing),
+            Err(JpegValidationError::InvalidMarker)
+        );
+
+        // Invalid SOS referencing more components than declared in SOF.
+        let mut bad_sos = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut bad_sos,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut bad_sos, 0xDA, &sos_payload(3, 0, 63));
+        bad_sos.extend_from_slice(&[0x12, 0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&bad_sos),
+            Err(JpegValidationError::InvalidSos)
+        );
+    }
+
+    #[test]
+    fn jpeg_validation_rejects_polyglot_trailing_bytes_and_oversize_payloads() {
+        let valid = build_test_jpeg(0xC0, FRAME_WIDTH, FRAME_HEIGHT);
+
+        // Appended HTML/JS polyglot after EOI.
+        let mut html_polyglot = valid.clone();
+        html_polyglot.extend_from_slice(b"<html><script>alert(1)</script></html>");
+        assert_eq!(
+            validate_jpeg(&html_polyglot),
+            Err(JpegValidationError::TrailingData)
+        );
+
+        // Even a single trailing byte or duplicate EOI after EOI is rejected.
+        let mut single_trailing = valid.clone();
+        single_trailing.push(0x00);
+        assert_eq!(
+            validate_jpeg(&single_trailing),
+            Err(JpegValidationError::TrailingData)
+        );
+        let mut double_eoi = valid.clone();
+        double_eoi.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(
+            validate_jpeg(&double_eoi),
+            Err(JpegValidationError::TrailingData)
+        );
+
+        // Exact MAX_FRAME_BYTES valid JPEG is accepted; MAX_FRAME_BYTES + 1 is rejected.
+        let mut at_limit = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut at_limit,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut at_limit, 0xDA, &sos_payload(1, 0, 63));
+        let scan_bytes = MAX_FRAME_BYTES - at_limit.len() - 2;
+        at_limit.resize(at_limit.len() + scan_bytes, 0x42);
+        at_limit.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(at_limit.len(), MAX_FRAME_BYTES);
+        assert!(is_valid_jpeg(&at_limit));
+
+        let mut over_limit = vec![0xFF, 0xD8];
+        push_jpeg_segment(
+            &mut over_limit,
+            0xC0,
+            &sof_payload(FRAME_WIDTH, FRAME_HEIGHT, 1),
+        );
+        push_jpeg_segment(&mut over_limit, 0xDA, &sos_payload(1, 0, 63));
+        let over_scan_bytes = (MAX_FRAME_BYTES + 1) - over_limit.len() - 2;
+        over_limit.resize(over_limit.len() + over_scan_bytes, 0x42);
+        over_limit.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(over_limit.len(), MAX_FRAME_BYTES + 1);
+        assert_eq!(
+            validate_jpeg(&over_limit),
+            Err(JpegValidationError::InvalidLength)
+        );
     }
 
     #[test]

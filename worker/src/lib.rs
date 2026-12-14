@@ -1136,7 +1136,7 @@ mod runtime {
         let bytes = request.bytes().await.unwrap_or_default();
         if !scenes::is_valid_jpeg(&bytes) {
             return studio_text_response(
-                scenes::studio_error(400, "Frame must be a valid JPEG (max 4 MiB)."),
+                scenes::studio_error(400, "Frame must be a valid 1080x1920 JPEG (max 4 MiB)."),
                 request,
                 env,
                 method,
@@ -1235,8 +1235,8 @@ mod runtime {
             );
         }
 
+        let mut frames = Vec::with_capacity(usize::from(scenes::FRAME_COUNT));
         let mut frame_sizes = [0usize; 4];
-        let cache = Cache::default();
         for frame in 1..=scenes::FRAME_COUNT {
             let Some(bytes) = read_r2_bytes(&bucket, &scenes::draft_frame_key(job_id, frame)).await
             else {
@@ -1248,7 +1248,24 @@ mod runtime {
                     "POST, OPTIONS",
                 );
             };
+            if !scenes::is_valid_jpeg(&bytes) {
+                return studio_text_response(
+                    scenes::studio_error(
+                        422,
+                        "Draft frame must be a valid 1080x1920 JPEG (max 4 MiB).",
+                    ),
+                    request,
+                    env,
+                    method,
+                    "POST, OPTIONS",
+                );
+            }
             frame_sizes[usize::from(frame - 1)] = bytes.len();
+            frames.push(bytes);
+        }
+
+        let cache = Cache::default();
+        for (frame, bytes) in (1..=scenes::FRAME_COUNT).zip(frames) {
             let pub_key = scenes::published_frame_key(&draft.locale, &payload.date, frame);
             if let Err(msg) = write_r2_jpeg(
                 &bucket,
