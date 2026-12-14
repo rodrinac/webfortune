@@ -20,8 +20,14 @@ pub const FRAME_WIDTH: u16 = 1080;
 pub const FRAME_HEIGHT: u16 = 1920;
 /// Explicit decoded pixel-count budget (defense in depth against decompression bombs).
 pub const MAX_FRAME_PIXELS: u64 = (FRAME_WIDTH as u64) * (FRAME_HEIGHT as u64);
+/// Upper bound on JSON request bodies accepted by authenticated studio write
+/// endpoints (`/studio/beats`, `/studio/prefill`, `/studio/drafts`,
+/// `/studio/drafts/:jobId/publish`).
+pub const MAX_STUDIO_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_BEAT_BYTES: usize = 400;
 pub const MAX_ALT_BYTES: usize = 240;
+
+const INITIAL_BODY_RESERVE_BYTES: usize = 8 * 1024;
 
 pub const INDEX_KEY: &str = "scenes/v1/index.json";
 pub const DRAFTS_PREFIX: &str = "drafts/";
@@ -939,9 +945,158 @@ pub fn mark_frame_uploaded(draft: &mut DraftMeta, frame: u8) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyLimitError {
+    InvalidContentLength,
+    PayloadTooLarge { max_bytes: usize },
+}
+
+impl BodyLimitError {
+    pub fn status(self) -> u16 {
+        match self {
+            Self::InvalidContentLength => 400,
+            Self::PayloadTooLarge { .. } => 413,
+        }
+    }
+
+    pub fn into_reply(self) -> Reply {
+        match self {
+            Self::InvalidContentLength => studio_error(400, "Invalid Content-Length header."),
+            Self::PayloadTooLarge { max_bytes } => {
+                let message = format!("Request body exceeds the {max_bytes}-byte limit.");
+                studio_error(413, &message)
+            }
+        }
+    }
+}
+
+/// Pre-check an optional `Content-Length` header value against `max_bytes`.
+///
+/// Missing `Content-Length` (`None`) is permitted (for chunked uploads) and
+/// enforced incrementally while streaming chunks through `BoundedBodyBuffer`.
+pub fn validate_content_length(
+    header: Option<&str>,
+    max_bytes: usize,
+) -> std::result::Result<Option<usize>, BodyLimitError> {
+    let Some(raw) = header else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BodyLimitError::InvalidContentLength);
+    }
+    match trimmed.parse::<usize>() {
+        Ok(len) if len <= max_bytes => Ok(Some(len)),
+        Ok(_) | Err(_) => Err(BodyLimitError::PayloadTooLarge { max_bytes }),
+    }
+}
+
+/// Incrementally accumulates request body chunks up to `max_bytes`, rejecting
+/// any chunk that would exceed the cap before allocating or copying past the
+/// bound.
+#[derive(Debug)]
+pub struct BoundedBodyBuffer {
+    buf: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl BoundedBodyBuffer {
+    pub fn new(max_bytes: usize, content_length_hint: Option<usize>) -> Self {
+        let initial_cap = content_length_hint
+            .unwrap_or(0)
+            .min(max_bytes)
+            .min(INITIAL_BODY_RESERVE_BYTES);
+        Self {
+            buf: Vec::with_capacity(initial_cap),
+            max_bytes,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.buf.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    pub fn check_additional(
+        &self,
+        additional_bytes: usize,
+    ) -> std::result::Result<(), BodyLimitError> {
+        let remaining = self.max_bytes.saturating_sub(self.buf.len());
+        if additional_bytes > remaining {
+            return Err(BodyLimitError::PayloadTooLarge {
+                max_bytes: self.max_bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reserve and zero-initialize `len` bytes at the tail of the buffer if the
+    /// total stays within `max_bytes`, capping `Vec` growth at `max_bytes`.
+    pub fn allocate_chunk_mut(
+        &mut self,
+        len: usize,
+    ) -> std::result::Result<&mut [u8], BodyLimitError> {
+        self.check_additional(len)?;
+        let old_len = self.buf.len();
+        let new_len = old_len + len;
+        if new_len > self.buf.capacity() {
+            let target = self
+                .buf
+                .capacity()
+                .saturating_mul(2)
+                .max(new_len)
+                .min(self.max_bytes);
+            self.buf.reserve_exact(target - old_len);
+        }
+        self.buf.resize(new_len, 0);
+        Ok(&mut self.buf[old_len..new_len])
+    }
+
+    pub fn push_chunk(&mut self, chunk: &[u8]) -> std::result::Result<(), BodyLimitError> {
+        let dst = self.allocate_chunk_mut(chunk.len())?;
+        dst.copy_from_slice(chunk);
+        Ok(())
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+/// Pure host-testable helper combining `Content-Length` pre-validation and
+/// bounded streaming chunk accumulation. Stops pulling chunks as soon as
+/// `Content-Length` or an incoming chunk exceeds `max_bytes`.
+pub fn collect_bounded_chunks<'a, I>(
+    chunks: I,
+    content_length: Option<&str>,
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, BodyLimitError>
+where
+    I: IntoIterator<Item = &'a [u8]>,
+{
+    let hint = validate_content_length(content_length, max_bytes)?;
+    let mut buffer = BoundedBodyBuffer::new(max_bytes, hint);
+    for chunk in chunks {
+        buffer.push_chunk(chunk)?;
+    }
+    Ok(buffer.into_bytes())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StudioWritePolicy {
     pub allow_methods: &'static str,
     pub expected_content_type: Option<&'static str>,
+    pub max_body_bytes: Option<usize>,
 }
 
 pub fn studio_write_policy(route: &SceneRoute) -> Option<StudioWritePolicy> {
@@ -949,22 +1104,27 @@ pub fn studio_write_policy(route: &SceneRoute) -> Option<StudioWritePolicy> {
         SceneRoute::StudioBeatsGenerate | SceneRoute::StudioPrefill => Some(StudioWritePolicy {
             allow_methods: "POST, OPTIONS",
             expected_content_type: Some("application/json"),
+            max_body_bytes: Some(MAX_STUDIO_JSON_BYTES),
         }),
         SceneRoute::StudioDraftCreate => Some(StudioWritePolicy {
             allow_methods: "GET, POST, OPTIONS",
             expected_content_type: Some("application/json"),
+            max_body_bytes: Some(MAX_STUDIO_JSON_BYTES),
         }),
         SceneRoute::StudioDraftPublish { .. } => Some(StudioWritePolicy {
             allow_methods: "POST, OPTIONS",
             expected_content_type: Some("application/json"),
+            max_body_bytes: Some(MAX_STUDIO_JSON_BYTES),
         }),
         SceneRoute::StudioDraftFramePut { .. } => Some(StudioWritePolicy {
             allow_methods: "GET, PUT, OPTIONS",
             expected_content_type: Some("image/jpeg"),
+            max_body_bytes: Some(MAX_FRAME_BYTES),
         }),
         SceneRoute::StudioDraftDelete { .. } => Some(StudioWritePolicy {
             allow_methods: "GET, DELETE, OPTIONS",
             expected_content_type: None,
+            max_body_bytes: None,
         }),
         _ => None,
     }
@@ -2023,5 +2183,179 @@ mod tests {
             )
             .is_ok());
         }
+    }
+
+    #[test]
+    fn content_length_validation_checks_bounds_missing_overflow_and_malformed() {
+        for max_bytes in [MAX_STUDIO_JSON_BYTES, MAX_FRAME_BYTES] {
+            // Missing Content-Length is allowed for chunked requests.
+            assert_eq!(validate_content_length(None, max_bytes), Ok(None));
+
+            // Within limit and exact limit succeed.
+            assert_eq!(validate_content_length(Some("0"), max_bytes), Ok(Some(0)));
+            assert_eq!(
+                validate_content_length(Some(" 128 "), max_bytes),
+                Ok(Some(128))
+            );
+            assert_eq!(
+                validate_content_length(Some(&max_bytes.to_string()), max_bytes),
+                Ok(Some(max_bytes))
+            );
+
+            // Above limit (exact + 1, > u32::MAX, and > u128::MAX) return 413 PayloadTooLarge.
+            for oversized in [
+                (max_bytes + 1).to_string(),
+                "5000000000".to_string(),
+                "999999999999999999999999999999999999999".to_string(),
+            ] {
+                let err = validate_content_length(Some(&oversized), max_bytes)
+                    .expect_err("oversized Content-Length must be rejected");
+                assert_eq!(err, BodyLimitError::PayloadTooLarge { max_bytes });
+                assert_eq!(err.status(), 413);
+                let reply = err.into_reply();
+                assert_eq!(reply.status, 413);
+                assert_eq!(header_value(&reply, "cache-control"), Some("no-store"));
+            }
+
+            // Malformed/non-numeric values return 400 InvalidContentLength.
+            for invalid in ["", "   ", "abc", "-1", "+10", "10, 10", "12.5", "10px"] {
+                let err = validate_content_length(Some(invalid), max_bytes)
+                    .expect_err("malformed Content-Length must be rejected");
+                assert_eq!(err, BodyLimitError::InvalidContentLength);
+                assert_eq!(err.status(), 400);
+                assert_eq!(err.into_reply().status, 400);
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_chunk_accumulation_enforces_exact_json_and_frame_limits_without_overshoot() {
+        for max_bytes in [MAX_STUDIO_JSON_BYTES, MAX_FRAME_BYTES] {
+            let chunk_size = 4096;
+            assert_eq!(max_bytes % chunk_size, 0);
+            let chunk_count = max_bytes / chunk_size;
+            let full_chunk = vec![b'a'; chunk_size];
+
+            // Exact limit succeeds across multiple chunks with missing Content-Length.
+            let exact = collect_bounded_chunks(
+                std::iter::repeat_n(full_chunk.as_slice(), chunk_count),
+                None,
+                max_bytes,
+            )
+            .expect("body at exact limit must succeed");
+            assert_eq!(exact.len(), max_bytes);
+
+            // Exact limit + 1 byte rejects with 413 and stops pulling further chunks.
+            let mut pulled = 0usize;
+            let extra_one: &[u8] = b"x";
+            let unreached: &[u8] = b"never-read";
+            let chunks = std::iter::repeat_n(full_chunk.as_slice(), chunk_count)
+                .chain(std::iter::once(extra_one))
+                .chain(std::iter::once(unreached))
+                .inspect(|_| pulled += 1);
+            let err = collect_bounded_chunks(chunks, None, max_bytes)
+                .expect_err("body at limit + 1 must be rejected");
+            assert_eq!(err, BodyLimitError::PayloadTooLarge { max_bytes });
+            assert_eq!(
+                pulled,
+                chunk_count + 1,
+                "must stop immediately on offending chunk without reading remaining stream"
+            );
+
+            // Spoofed small Content-Length still enforces the streaming cap.
+            let spoofed_err = collect_bounded_chunks(
+                std::iter::repeat_n(full_chunk.as_slice(), chunk_count)
+                    .chain(std::iter::once(extra_one)),
+                Some("16"),
+                max_bytes,
+            )
+            .expect_err("spoofed small Content-Length must not bypass streaming cap");
+            assert_eq!(spoofed_err, BodyLimitError::PayloadTooLarge { max_bytes });
+
+            // Oversized Content-Length rejects before reading any chunks.
+            let mut read_on_preflight = 0usize;
+            let preflight_chunks =
+                std::iter::once(full_chunk.as_slice()).inspect(|_| read_on_preflight += 1);
+            let preflight_err = collect_bounded_chunks(
+                preflight_chunks,
+                Some(&(max_bytes + 1).to_string()),
+                max_bytes,
+            )
+            .expect_err("oversized Content-Length must fail before reading body");
+            assert_eq!(preflight_err, BodyLimitError::PayloadTooLarge { max_bytes });
+            assert_eq!(read_on_preflight, 0);
+        }
+    }
+
+    #[test]
+    fn bounded_body_buffer_caps_capacity_and_prevents_overflow() {
+        // Large Content-Length hint does not pre-allocate the full 4 MiB up front.
+        let buf = BoundedBodyBuffer::new(MAX_FRAME_BYTES, Some(MAX_FRAME_BYTES));
+        assert!(buf.is_empty());
+        assert_eq!(buf.max_bytes(), MAX_FRAME_BYTES);
+        assert!(buf.capacity() <= INITIAL_BODY_RESERVE_BYTES);
+
+        // Single chunk exceeding limit is rejected without mutating buffer length.
+        let mut small = BoundedBodyBuffer::new(16, None);
+        small.push_chunk(b"1234567890").unwrap();
+        assert_eq!(small.len(), 10);
+        assert_eq!(
+            small.push_chunk(b"1234567"),
+            Err(BodyLimitError::PayloadTooLarge { max_bytes: 16 })
+        );
+        assert_eq!(small.len(), 10);
+        assert!(small.capacity() <= 16);
+
+        // Arithmetic overflow on usize::MAX chunk size is rejected cleanly.
+        assert_eq!(
+            small.check_additional(usize::MAX),
+            Err(BodyLimitError::PayloadTooLarge { max_bytes: 16 })
+        );
+
+        // Exact remaining bytes still fit cleanly.
+        small.push_chunk(b"abcdef").unwrap();
+        assert_eq!(small.into_bytes(), b"1234567890abcdef");
+    }
+
+    #[test]
+    fn studio_write_policy_assigns_body_limits_and_fits_max_draft_payload() {
+        let json_routes = [
+            SceneRoute::StudioBeatsGenerate,
+            SceneRoute::StudioPrefill,
+            SceneRoute::StudioDraftCreate,
+            SceneRoute::StudioDraftPublish {
+                job_id: "draft-20261201-abcd1234".into(),
+            },
+        ];
+        for route in &json_routes {
+            let policy = studio_write_policy(route).expect("write route must have policy");
+            assert_eq!(policy.max_body_bytes, Some(MAX_STUDIO_JSON_BYTES));
+        }
+
+        let frame_policy = studio_write_policy(&SceneRoute::StudioDraftFramePut {
+            job_id: "draft-20261201-abcd1234".into(),
+            frame: 1,
+        })
+        .expect("frame upload route must have policy");
+        assert_eq!(frame_policy.max_body_bytes, Some(MAX_FRAME_BYTES));
+
+        let delete_policy = studio_write_policy(&SceneRoute::StudioDraftDelete {
+            job_id: "draft-20261201-abcd1234".into(),
+        })
+        .expect("delete route must have policy");
+        assert_eq!(delete_policy.max_body_bytes, None);
+
+        // Largest valid draft payload fits comfortably inside MAX_STUDIO_JSON_BYTES.
+        let max_draft = CreateDraftRequest {
+            locale: "de".into(),
+            fortune_id: "computer-science-9999".into(),
+            cow: "stegosaurus".into(),
+            think: true,
+            beats: vec!["x".repeat(MAX_BEAT_BYTES); usize::from(FRAME_COUNT)],
+            alt: "y".repeat(MAX_ALT_BYTES),
+            shake_beat: Some(4),
+        };
+        let serialized = serde_json::to_vec(&max_draft).unwrap();
+        assert!(serialized.len() < MAX_STUDIO_JSON_BYTES / 4);
     }
 }
