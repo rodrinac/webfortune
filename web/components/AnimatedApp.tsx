@@ -10,6 +10,7 @@ import {
   Copy,
   ExternalLink,
   Image as ImageIcon,
+  Link as LinkIcon,
   Maximize,
   Minimize,
   Pause,
@@ -106,6 +107,7 @@ interface LocaleCopy {
   copy: string;
   copied: string;
   copyCommand: string;
+  copyLink: string;
   archiveCount: (n: number) => string;
   empty: string;
   loadFailed: string;
@@ -158,6 +160,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     copy: "Copy text",
     copied: "Copied",
     copyCommand: "Copy command",
+    copyLink: "Copy link",
     archiveCount: (n) => (n === 1 ? "1 animated fortune" : `${n} animated fortunes`),
     empty: "No animated fortunes published for this language yet.",
     loadFailed: "Could not load this animated fortune right now.",
@@ -210,6 +213,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     copy: "Text kopieren",
     copied: "Kopiert",
     copyCommand: "Befehl kopieren",
+    copyLink: "Link kopieren",
     archiveCount: (n) => (n === 1 ? "1 animierter Spruch" : `${n} animierte Sprüche`),
     empty: "Für diese Sprache gibt es noch keine animierten Sprüche.",
     loadFailed: "Dieser animierte Spruch konnte gerade nicht geladen werden.",
@@ -261,6 +265,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     copy: "Copiar texto",
     copied: "Copiado",
     copyCommand: "Copiar comando",
+    copyLink: "Copiar enlace",
     archiveCount: (n) => (n === 1 ? "1 fortuna animada" : `${n} fortunas animadas`),
     empty: "Todavía no hay fortunas animadas publicadas para este idioma.",
     loadFailed: "No se pudo cargar esta fortuna animada ahora mismo.",
@@ -312,6 +317,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     copy: "Copiar texto",
     copied: "Copiado",
     copyCommand: "Copiar comando",
+    copyLink: "Copiar link",
     archiveCount: (n) => (n === 1 ? "1 fortuna animada" : `${n} fortunas animadas`),
     empty: "Ainda não há fortunas animadas publicadas para este idioma.",
     loadFailed: "Não foi possível carregar esta fortuna animada agora.",
@@ -388,6 +394,7 @@ export default function AnimatedApp() {
   const [shareButtonText, setShareButtonText] = useState<string | null>(null);
   const [copyButtonText, setCopyButtonText] = useState<string | null>(null);
   const [commandButtonText, setCommandButtonText] = useState<string | null>(null);
+  const [linkButtonText, setLinkButtonText] = useState<string | null>(null);
 
   const [showConsent, setShowConsent] = useState(false);
   const [showAnalyticsPrefs, setShowAnalyticsPrefs] = useState(false);
@@ -748,6 +755,19 @@ export default function AnimatedApp() {
       await navigator.clipboard.writeText(commandForScene(activeEntry));
       setCommandButtonText(copy.copied);
       window.setTimeout(() => setCommandButtonText(null), 1800);
+    } catch {
+      setStatusMessage(copy.loadFailed);
+      setStatusError(true);
+    }
+  };
+
+  const handleCopyLink = async () => {
+    if (!activeEntry) return;
+    try {
+      await navigator.clipboard.writeText(currentPermalink());
+      setLinkButtonText(copy.copied);
+      window.setTimeout(() => setLinkButtonText(null), 1800);
+      trackSceneEvent("scene_share", { format: "url", result: "copied_link" });
     } catch {
       setStatusMessage(copy.loadFailed);
       setStatusError(true);
@@ -1459,6 +1479,17 @@ export default function AnimatedApp() {
               >
                 <Copy aria-hidden="true" />
                 <span id="copy-label">{copyButtonText || copy.copy}</span>
+              </button>
+              <button
+                data-slot="button"
+                data-variant="outline"
+                type="button"
+                id="copy-link"
+                disabled={!activeManifest}
+                onClick={handleCopyLink}
+              >
+                <LinkIcon aria-hidden="true" />
+                <span id="copy-link-label">{linkButtonText || copy.copyLink}</span>
               </button>
             </div>
 
