@@ -510,21 +510,51 @@ export function writeStoredPlaybackRate(storage, rate) {
   }
 }
 
+export const LOOP_STORAGE_KEY = "webfortune-loop";
+
+/**
+ * Read the visitor's remembered loop preference. Storage can be unavailable
+ * (private mode, disabled cookies), and a missing or invalid value falls back
+ * to looping on.
+ */
+export function readStoredLoop(storage) {
+  try {
+    return storage?.getItem(LOOP_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Remember the visitor's loop preference for later visits. Storage failures are
+ * ignored so playback keeps working in private mode.
+ */
+export function writeStoredLoop(storage, loop) {
+  try {
+    storage?.setItem(LOOP_STORAGE_KEY, loop === false ? "false" : "true");
+  } catch {
+    // Private mode or a full quota: keep the in-memory loop state.
+  }
+}
+
 /**
  * Advance the preview clock by `deltaMs` at `playbackRate`, wrapping at the
- * scene duration. The exported clip does not use this, so downloads stay 1x.
+ * scene duration when `loop` is on or stopping on the final frame when off.
+ * The exported clip does not use this, so downloads stay 1x.
  */
 export function advancePlayback(
   elapsedMs,
   deltaMs,
   playbackRate = 1,
   durationMs = SCENE_DURATION_MS,
+  loop = true,
 ) {
   const duration = Math.max(1, Number(durationMs) || SCENE_DURATION_MS);
   const elapsed = Number.isFinite(Number(elapsedMs)) ? Number(elapsedMs) : 0;
   const delta = Math.max(0, Number(deltaMs) || 0);
   const next = elapsed + delta * clampPlaybackRate(playbackRate);
-  return next >= duration ? next % duration : next;
+  if (next < duration) return next;
+  return loop ? next % duration : duration;
 }
 
 /**

@@ -149,6 +149,7 @@ export class ScenePlayer {
     this.lastTick = 0;
     this.rafId = 0;
     this.playbackRate = 1;
+    this.loop = true;
 
     this.motionQuery =
       typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -354,6 +355,8 @@ export class ScenePlayer {
     if (!this.scene || this.reducedMotion || this.playing) return;
     if (this.elapsedMs >= DURATION_MS) {
       this.elapsedMs = 0;
+      this.renderAt(0);
+      this.emitTime();
     }
     this.playing = true;
     this.lastTick = performance.now();
@@ -361,9 +364,19 @@ export class ScenePlayer {
       if (!this.playing) return;
       const dt = Math.max(0, Math.min(100, now - this.lastTick));
       this.lastTick = now;
-      this.elapsedMs = advancePlayback(this.elapsedMs, dt, this.playbackRate);
+      this.elapsedMs = advancePlayback(
+        this.elapsedMs,
+        dt,
+        this.playbackRate,
+        DURATION_MS,
+        this.loop,
+      );
       this.renderAt(this.elapsedMs);
       this.emitTime();
+      if (!this.loop && this.elapsedMs >= DURATION_MS) {
+        this.pause();
+        return;
+      }
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -388,6 +401,10 @@ export class ScenePlayer {
 
   setPlaybackRate(rate) {
     this.playbackRate = clampPlaybackRate(rate);
+  }
+
+  setLoop(loop) {
+    this.loop = loop !== false;
   }
 
   seek(timeMs) {
