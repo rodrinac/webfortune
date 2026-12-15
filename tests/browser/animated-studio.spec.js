@@ -336,6 +336,50 @@ test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await expect(page.locator("#scene-status")).toContainText("Motion is off");
 });
 
+test("default home / copies the scene permalink link", async ({ page }) => {
+  const scenes = [
+    {
+      date: "2026-12-03",
+      locale: "en",
+      fortuneId: "work-9",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-03",
+      alt: "Bunny sharing a link.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-03": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Links are small bridges.",
+      frames: [],
+    },
+  };
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.addInitScript(() => {
+    window.__copied = [];
+    const clipboard = { writeText: (text) => { window.__copied.push(text); return Promise.resolve(); } };
+    try {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    } catch {
+      // ignore
+    }
+  });
+  await page.goto("/?locale=en&date=2026-12-03");
+
+  const copyLink = page.locator("#copy-link");
+  await expect(copyLink).toBeEnabled();
+  await expect(copyLink).toContainText("Copy link");
+  await copyLink.click();
+  await expect(copyLink).toContainText("Copied");
+  await expect.poll(() => page.evaluate(() => window.__copied)).toEqual([
+    `${new URL(page.url()).origin}/?locale=en&date=2026-12-03`,
+  ]);
+});
+
 test("default home / supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
   page,
 }) => {
