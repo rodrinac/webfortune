@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CAPTION_MIN_PX,
+  LOOP_STORAGE_KEY,
   PLAYBACK_RATES,
   PLAYBACK_RATE_STORAGE_KEY,
   SCENE_DURATION_MS,
@@ -24,12 +25,14 @@ import {
   pickCaptionLayout,
   pickHighlightIndices,
   readAnimatedParams,
+  readStoredLoop,
   readStoredPlaybackRate,
   resolveStudioApiBase,
   selectActiveScene,
   splitFortuneAttribution,
   utf8ByteLength,
   wrapCaptionLines,
+  writeStoredLoop,
   writeStoredPlaybackRate,
 } from "../web/animated-data.js";
 
@@ -300,6 +303,13 @@ test("playback speed scales elapsed time, wraps at the scene duration, and rejec
   assert.equal(advancePlayback(9000, 1000, 2), 1000);
   assert.equal(advancePlayback(100, -50, 1), 100);
   assert.equal(advancePlayback(100, 50, 1, 0), 150);
+
+  // With loop off, playback advances normally until the final frame and clamps at duration.
+  assert.equal(advancePlayback(1000, 500, 1, SCENE_DURATION_MS, false), 1500);
+  assert.equal(advancePlayback(9500, 500, 1, SCENE_DURATION_MS, false), SCENE_DURATION_MS);
+  assert.equal(advancePlayback(9000, 1000, 2, SCENE_DURATION_MS, false), SCENE_DURATION_MS);
+  assert.equal(advancePlayback(SCENE_DURATION_MS, 100, 1, SCENE_DURATION_MS, false), SCENE_DURATION_MS);
+  assert.equal(advancePlayback(9500, 500, 1, SCENE_DURATION_MS, true), 0);
 });
 
 test("remembered playback speed round-trips and rejects unavailable or invalid storage", () => {
@@ -333,6 +343,40 @@ test("remembered playback speed round-trips and rejects unavailable or invalid s
   };
   assert.equal(readStoredPlaybackRate(broken), 1);
   assert.doesNotThrow(() => writeStoredPlaybackRate(broken, 2));
+});
+
+test("remembered loop preference round-trips and falls back to on for invalid or unavailable storage", () => {
+  const values = new Map();
+  const storage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => values.set(key, value),
+  };
+
+  assert.equal(readStoredLoop(storage), true);
+  writeStoredLoop(storage, false);
+  assert.equal(values.get(LOOP_STORAGE_KEY), "false");
+  assert.equal(readStoredLoop(storage), false);
+
+  writeStoredLoop(storage, true);
+  assert.equal(values.get(LOOP_STORAGE_KEY), "true");
+  assert.equal(readStoredLoop(storage), true);
+
+  values.set(LOOP_STORAGE_KEY, "invalid");
+  assert.equal(readStoredLoop(storage), true);
+  values.set(LOOP_STORAGE_KEY, "0");
+  assert.equal(readStoredLoop(storage), true);
+  assert.equal(readStoredLoop(undefined), true);
+
+  const broken = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.equal(readStoredLoop(broken), true);
+  assert.doesNotThrow(() => writeStoredLoop(broken, false));
 });
 
 test("resolveStudioApiBase uses same-origin /studio/api on production hosts", () => {

@@ -95,6 +95,7 @@ test("default home / serves animated page with minimal day-1 filters, verbatim �
   await expect(page.locator("#surprise-btn")).toBeHidden();
   await expect(page.locator("#download-still")).toBeEnabled();
   await expect(page.locator("#copy-command")).toBeEnabled();
+  await expect(page.locator("#loop-toggle")).toHaveAttribute("aria-label", "Schleife");
   await expect(page.locator("#command-preview")).toContainText("fortune murphy | cowsay -f kangaroo");
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -171,6 +172,7 @@ test("default home / header language dropdown switches locales and localizes met
   await expect(page.locator("html")).toHaveAttribute("lang", "pt");
   await expect(page).toHaveTitle("webfortune — fortuna animada diária");
   await expect(page.locator('meta[property="og:locale"]')).toHaveAttribute("content", "pt_BR");
+  await expect(page.locator("#loop-toggle")).toHaveAttribute("aria-label", "Loop contínuo");
 });
 
 test("/animated/ alias remains compatible and links back to canonical /", async ({ page }) => {
@@ -328,6 +330,7 @@ test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await expect(page.locator("#stage-toggle")).toBeDisabled();
   await expect(page.locator("#replay-scene")).toBeDisabled();
   await expect(page.locator("#scene-scrubber")).toBeDisabled();
+  await expect(page.locator("#loop-toggle")).toBeDisabled();
   await expect(page.locator("#beat-btn-1")).toBeDisabled();
   await expect(page.locator("#fullscreen-toggle")).toBeEnabled();
   await expect(page.locator("#scene-status")).toContainText("Motion is off");
@@ -478,6 +481,141 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await page.keyboard.press("f");
   await expect(fullscreen).toHaveAttribute("aria-pressed", "false");
   await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+});
+
+test("default home / supports loop toggle, end-of-scene stop, L shortcut, and persistence", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-02",
+      locale: "en",
+      fortuneId: "work-1",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-02",
+      alt: "Bunny holding a certificate.",
+    },
+    {
+      date: "2026-12-01",
+      locale: "en",
+      fortuneId: "art-1",
+      category: "art",
+      cow: "default",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-01",
+      alt: "Cow painting a sunset.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-02": {
+      ...scenes[0],
+      version: 1,
+      fortune: "Always keep a backup carrot.",
+      frames: [],
+    },
+    "en/2026-12-01": {
+      ...scenes[1],
+      version: 1,
+      fortune: "Good things come to those who moo.",
+      frames: [],
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+
+  const loopBtn = page.locator("#loop-toggle");
+  await expect(loopBtn).toBeVisible();
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(loopBtn).toHaveAttribute("aria-label", "Loop");
+  await expect(loopBtn).toHaveAttribute("title", "Loop");
+  await expect(page.locator("#animated-shortcuts")).toContainText("L Loop");
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
+
+  // With loop on, playback wraps back to beat 1 and stays playing.
+  await page.locator("#playback-speed").selectOption("2");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await page.locator("#scene-scrubber").fill("9200");
+  await expect(page.locator("#beat-btn-4")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#beat-btn-1")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+
+  // Toggling loop off persists across reloads.
+  await loopBtn.click();
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await page.reload();
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+
+  // With loop off, reaching the end stops on the final frame and pauses.
+  await page.locator("#scene-scrubber").fill("9600");
+  await expect(page.locator("#play-label")).toHaveText("Play");
+  await expect(page.locator("#scene-time")).toHaveText("0:10 / 0:10");
+  await expect(page.locator("#scene-scrubber")).toHaveValue("10000");
+  await expect(page.locator("#beat-btn-4")).toHaveAttribute("aria-pressed", "true");
+
+  // Scrubbing or jumping to a beat while stopped at the end works, and Play continues from there.
+  await page.locator("#beat-btn-2").click();
+  await expect(page.locator("#play-label")).toHaveText("Play");
+  await expect(page.locator("#beat-btn-2")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#scene-time")).toHaveText("0:02 / 0:10");
+  await page.locator("#play-toggle").click();
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await expect(page.locator("#beat-btn-2")).toHaveAttribute("aria-pressed", "true");
+
+  // Reaching the end again and pressing Space restarts from 0:00.
+  await page.locator("#scene-scrubber").fill("9600");
+  await expect(page.locator("#play-label")).toHaveText("Play");
+  await expect(page.locator("#scene-time")).toHaveText("0:10 / 0:10");
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("Space");
+  await expect(page.locator("#play-label")).toHaveText("Pause");
+  await expect(page.locator("#beat-btn-1")).toHaveAttribute("aria-pressed", "true");
+
+  // L toggles loop, honoring modifier, locale-menu, and interactive-focus guards.
+  await page.keyboard.press("Control+l");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.locator("header #locale").click();
+  await expect(page.locator("#locale-menu")).toBeVisible();
+  await page.keyboard.press("l");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#locale-menu")).toBeHidden();
+
+  // Focus remains on the locale trigger button, so L stays ignored until blurred.
+  await page.keyboard.press("l");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("l");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("L");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+
+  // Navigating to another archive scene keeps the loop setting.
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#scene-caption")).toHaveText("Good things come to those who moo.");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "false");
+
+  // Invalid stored values fall back to loop on.
+  await page.evaluate(() => window.localStorage.setItem("webfortune-loop", "invalid"));
+  await page.reload();
+  await expect(page.locator("#scene-caption")).toHaveText("Good things come to those who moo.");
+  await expect(loopBtn).toHaveAttribute("aria-pressed", "true");
 });
 
 test("private /studio/ hosts the full-corpus terminal core safely and links to public home", async ({

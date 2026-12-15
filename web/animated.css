@@ -400,7 +400,7 @@
 .stage-scrubber-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .stage-replay-btn {
@@ -497,6 +497,52 @@
 }
 
 .stage-speed:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stage-loop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid #45475a88;
+  background: var(--base);
+  color: var(--overlay);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.stage-loop-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.stage-loop-btn[aria-pressed="true"] {
+  border-color: #f9e2af88;
+  background: #f9e2af1e;
+  color: var(--gold);
+}
+
+.stage-loop-btn:hover:not(:disabled) {
+  border-color: #f9e2af99;
+  background: #f9e2af24;
+  color: var(--gold-bright);
+}
+
+.stage-loop-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.stage-loop-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -761,6 +807,10 @@
 
   .stage-controls {
     max-width: 320px;
+  }
+
+  .stage-scrubber-row {
+    gap: 6px;
   }
 
   .filter-bar {

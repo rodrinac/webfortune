@@ -14,6 +14,8 @@ import {
   Minimize,
   Pause,
   Play,
+  Repeat,
+  RepeatOff,
   RotateCcw,
   Share,
   Shuffle,
@@ -38,9 +40,11 @@ import {
   filterPublishedScenes,
   formatPlaybackTime,
   readAnimatedParams,
+  readStoredLoop,
   readStoredPlaybackRate,
   selectActiveScene,
   utcToday,
+  writeStoredLoop,
   writeStoredPlaybackRate,
 } from "../animated-data.js";
 import type {
@@ -87,6 +91,7 @@ interface LocaleCopy {
   replay: string;
   timeline: string;
   speed: string;
+  loop: string;
   fullscreen: string;
   exitFullscreen: string;
   fullscreenFailed: string;
@@ -138,6 +143,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Replay",
     timeline: "Scene timeline",
     speed: "Playback speed",
+    loop: "Loop",
     fullscreen: "Fullscreen",
     exitFullscreen: "Exit fullscreen",
     fullscreenFailed: "Fullscreen isn't available here.",
@@ -189,6 +195,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Neu starten",
     timeline: "Szenen-Zeitleiste",
     speed: "Wiedergabegeschwindigkeit",
+    loop: "Schleife",
     fullscreen: "Vollbild",
     exitFullscreen: "Vollbild verlassen",
     fullscreenFailed: "Vollbild ist hier nicht verfügbar.",
@@ -239,6 +246,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Repetir",
     timeline: "Línea de tiempo",
     speed: "Velocidad de reproducción",
+    loop: "Bucle",
     fullscreen: "Pantalla completa",
     exitFullscreen: "Salir de pantalla completa",
     fullscreenFailed: "Pantalla completa no está disponible aquí.",
@@ -289,6 +297,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     replay: "Repetir",
     timeline: "Linha do tempo",
     speed: "Velocidade de reprodução",
+    loop: "Loop contínuo",
     fullscreen: "Tela cheia",
     exitFullscreen: "Sair da tela cheia",
     fullscreenFailed: "Tela cheia não está disponível aqui.",
@@ -367,6 +376,7 @@ export default function AnimatedApp() {
   const [playing, setPlaying] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [loop, setLoop] = useState(true);
   const [playbackSec, setPlaybackSec] = useState(0);
   const [activeBeat, setActiveBeat] = useState(1);
   const [clipSupported, setClipSupported] = useState(false);
@@ -520,6 +530,9 @@ export default function AnimatedApp() {
       const storedRate = readStoredPlaybackRate(window.localStorage);
       setPlaybackRate(storedRate);
       player.setPlaybackRate(storedRate);
+      const storedLoop = readStoredLoop(window.localStorage);
+      setLoop(storedLoop);
+      player.setLoop(storedLoop);
       setReducedMotion(player.reducedMotion);
     }
 
@@ -800,6 +813,14 @@ export default function AnimatedApp() {
     writeStoredPlaybackRate(window.localStorage, rate);
   }, []);
 
+  const handleToggleLoop = useCallback(() => {
+    if (reducedMotion || !activeManifest) return;
+    const next = !loop;
+    setLoop(next);
+    playerRef.current?.setLoop(next);
+    writeStoredLoop(window.localStorage, next);
+  }, [activeManifest, loop, reducedMotion]);
+
   useEffect(() => {
     const handleShortcutKey = (event: KeyboardEvent) => {
       if (localeMenuOpen || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -826,6 +847,12 @@ export default function AnimatedApp() {
         if (!activeManifest || reducedMotion) return;
         event.preventDefault();
         handleReplay();
+        return;
+      }
+      if (event.key === "l" || event.key === "L") {
+        if (!activeManifest || reducedMotion) return;
+        event.preventDefault();
+        handleToggleLoop();
         return;
       }
       if (event.key >= "1" && event.key <= "4") {
@@ -876,6 +903,7 @@ export default function AnimatedApp() {
     handleJumpBeat,
     handleReplay,
     handleToggleFullscreen,
+    handleToggleLoop,
     handleTogglePlay,
     jumpToLatest,
     localeMenuOpen,
@@ -1290,6 +1318,18 @@ export default function AnimatedApp() {
                     </option>
                   ))}
                 </select>
+                <button
+                  type="button"
+                  id="loop-toggle"
+                  className="stage-loop-btn"
+                  aria-label={copy.loop}
+                  title={copy.loop}
+                  aria-pressed={loop}
+                  disabled={playbackDisabled}
+                  onClick={handleToggleLoop}
+                >
+                  {loop ? <Repeat aria-hidden="true" /> : <RepeatOff aria-hidden="true" />}
+                </button>
               </div>
               <div className="stage-beats-row">
                 <span className="stage-beats-label" id="beats-label">
@@ -1434,6 +1474,8 @@ export default function AnimatedApp() {
               <kbd data-slot="kbd">Space</kbd> {copy.play}/{copy.pause}
               {" · "}
               <kbd data-slot="kbd">R</kbd> {copy.replay}
+              {" · "}
+              <kbd data-slot="kbd">L</kbd> {copy.loop}
               {" · "}
               <kbd data-slot="kbd">1</kbd>–<kbd data-slot="kbd">4</kbd> {copy.beatsLabel}
               {filters.showDateFilter ? (
