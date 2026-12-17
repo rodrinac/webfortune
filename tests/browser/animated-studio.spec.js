@@ -388,6 +388,205 @@ test("default home / copies the scene permalink link", async ({ page }) => {
   );
 });
 
+test("default home / copies the still image to the clipboard, reports errors, and localizes the label", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-03",
+      locale: "en",
+      fortuneId: "work-9",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-03",
+      alt: "Bunny holding a freshly painted card.",
+    },
+    {
+      date: "2026-12-03",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/de/2026-12-03",
+      alt: "Cartoon kangaroo in a yellow 4x4 stuck in mud.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-03": {
+      ...scenes[0],
+      version: 1,
+      fortune: "A still frame worth pasting.",
+      frames: [1, 2, 3, 4].map((index) => ({
+        index,
+        file: `frame-${index}.jpg`,
+        bytes: FRAME_JPEG.length,
+      })),
+    },
+    "de/2026-12-03": {
+      ...scenes[1],
+      version: 1,
+      fortune: MURPHY_38_TEXT,
+      frames: [1, 2, 3, 4].map((index) => ({
+        index,
+        file: `frame-${index}.jpg`,
+        bytes: FRAME_JPEG.length,
+      })),
+    },
+  };
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.addInitScript(() => {
+    window.__clipboardWrites = [];
+    window.__failClipboardWrite = false;
+    class MockClipboardItem {
+      constructor(items) {
+        this._items = items;
+        this.types = Object.keys(items);
+      }
+      async getType(type) {
+        return await this._items[type];
+      }
+    }
+    Object.defineProperty(window, "ClipboardItem", {
+      configurable: true,
+      writable: true,
+      value: MockClipboardItem,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        write: async (items) => {
+          if (window.__failClipboardWrite) {
+            throw new Error("Clipboard write blocked");
+          }
+          const resolved = [];
+          for (const item of items) {
+            const entry = {};
+            for (const type of item.types) {
+              const blob = await item.getType(type);
+              entry[type] = { type: blob?.type || "", size: blob?.size || 0 };
+            }
+            resolved.push(entry);
+          }
+          window.__clipboardWrites.push(resolved);
+        },
+        writeText: async () => {},
+      },
+    });
+  });
+
+  await page.goto("/?locale=en&date=2026-12-03");
+  await expect(page.locator("#scene-caption")).toHaveText("A still frame worth pasting.");
+
+  const copyImage = page.locator("#copy-image");
+  await expect(copyImage).toBeVisible();
+  await expect(copyImage).toBeEnabled();
+  await expect(copyImage).toContainText("Copy image");
+
+  await copyImage.click();
+  await expect(copyImage).toContainText("Copied");
+  await expect.poll(() => page.evaluate(() => window.__clipboardWrites.length)).toBe(1);
+  const written = await page.evaluate(() => window.__clipboardWrites[0]);
+  expect(written).toHaveLength(1);
+  expect(written[0]["image/png"]?.type).toBe("image/png");
+  expect(written[0]["image/png"]?.size).toBeGreaterThan(0);
+
+  // Temporary confirmation restores back to the localized action label.
+  await expect(copyImage).toContainText("Copy image");
+
+  // Clipboard write errors surface in the #scene-status banner.
+  await page.evaluate(() => {
+    window.__failClipboardWrite = true;
+  });
+  await copyImage.click();
+  await expect(page.locator("#scene-status")).toContainText(
+    "Could not copy the image. Try downloading it instead.",
+  );
+  await expect(page.locator("#scene-status")).toHaveClass(/\bis-error\b/);
+
+  // Switching locale localizes the button label.
+  await page.locator("header #locale").click();
+  await page.locator('#locale-menu [data-locale="de"]').click();
+  await expect(page.locator("#scene-caption")).toHaveText(MURPHY_38_TEXT);
+  await expect(copyImage).toContainText("Bild kopieren");
+});
+
+test("default home / disables copy-image when no scene is loaded", async ({
+  page,
+}) => {
+  await mockAnimatedScenes(page, [], {});
+  await page.addInitScript(() => {
+    class MockClipboardItem {
+      constructor(items) {
+        this._items = items;
+        this.types = Object.keys(items);
+      }
+    }
+    Object.defineProperty(window, "ClipboardItem", {
+      configurable: true,
+      writable: true,
+      value: MockClipboardItem,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write: async () => {}, writeText: async () => {} },
+    });
+  });
+
+  await page.goto("/?locale=en");
+  await expect(page.locator("#stage-empty")).toBeVisible();
+  const copyImage = page.locator("#copy-image");
+  await expect(copyImage).toBeVisible();
+  await expect(copyImage).toBeDisabled();
+});
+
+test("default home / hides copy-image when image clipboard writes are unsupported", async ({
+  page,
+}) => {
+  const scenes = [
+    {
+      date: "2026-12-03",
+      locale: "en",
+      fortuneId: "work-9",
+      category: "work",
+      cow: "bunny",
+      think: false,
+      styleVersion: "v1",
+      assetPrefix: "scenes/v1/en/2026-12-03",
+      alt: "Bunny holding a freshly painted card.",
+    },
+  ];
+  const manifests = {
+    "en/2026-12-03": {
+      ...scenes[0],
+      version: 1,
+      fortune: "A still frame worth pasting.",
+      frames: [],
+    },
+  };
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "ClipboardItem", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => {} },
+    });
+  });
+
+  await page.goto("/?locale=en&date=2026-12-03");
+  await expect(page.locator("#scene-caption")).toHaveText("A still frame worth pasting.");
+  await expect(page.locator("#download-still")).toBeEnabled();
+  await expect(page.locator("#copy-image")).toHaveCount(0);
+});
+
 test("default home / supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
   page,
 }) => {
