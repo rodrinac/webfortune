@@ -79,26 +79,34 @@ const API_SECURITY_HEADERS = [
   ["strict-transport-security", "max-age=31536000; includeSubDomains"],
 ];
 
+function assertApiSecurityHeaders(response, label) {
+  for (const [name, expected] of API_SECURITY_HEADERS) {
+    assert.equal(
+      response.headers.get(name),
+      expected,
+      `${label} ${name}`,
+    );
+  }
+  assert.notEqual(
+    response.headers.get("cross-origin-resource-policy"),
+    "same-origin",
+    `${label} cross-origin-resource-policy`,
+  );
+}
+
 async function request(path, status = 200, method = "GET", headers = {}) {
-  requests += 1;
+  // OPTIONS preflights return before RATE_LIMITER runs, so do not count them
+  // against SMOKE_REQUEST_BUDGET.
+  if (method !== "OPTIONS") {
+    requests += 1;
+  }
   const response = await fetch(`${base}${path}`, {
     method,
     headers: { ...(origin ? { Origin: origin } : {}), ...headers },
     signal: AbortSignal.timeout(20000),
   });
   assert.equal(response.status, status, `${method} ${path}`);
-  for (const [name, expected] of API_SECURITY_HEADERS) {
-    assert.equal(
-      response.headers.get(name),
-      expected,
-      `${method} ${path} ${name}`,
-    );
-  }
-  assert.notEqual(
-    response.headers.get("cross-origin-resource-policy"),
-    "same-origin",
-    `${method} ${path} cross-origin-resource-policy`,
-  );
+  assertApiSecurityHeaders(response, `${method} ${path}`);
   if (origin)
     assert.equal(
       response.headers.get("access-control-allow-origin"),
@@ -147,6 +155,67 @@ async function assertScenesIndex() {
   assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
 }
 
+async function assertSceneAndStudioOptions() {
+  const publicOptions = await request("/scenes/index.json", 204, "OPTIONS");
+  assert.equal(
+    publicOptions.headers.get("allow"),
+    "GET, HEAD, OPTIONS",
+    "OPTIONS /scenes/index.json allow",
+  );
+  assert.equal(
+    (await publicOptions.arrayBuffer()).byteLength,
+    0,
+    "OPTIONS /scenes/index.json has a body",
+  );
+  if (origin) {
+    assert.equal(
+      publicOptions.headers.get("access-control-allow-methods"),
+      "GET,OPTIONS",
+      "OPTIONS /scenes/index.json access-control-allow-methods",
+    );
+  }
+
+  const studioOptions = await fetch(`${base}/studio/drafts`, {
+    method: "OPTIONS",
+    headers: origin ? { Origin: origin } : {},
+    signal: AbortSignal.timeout(20000),
+  });
+  assert.equal(studioOptions.status, 204, "OPTIONS /studio/drafts");
+  assert.equal(
+    studioOptions.headers.get("allow"),
+    "GET, POST, OPTIONS",
+    "OPTIONS /studio/drafts allow",
+  );
+  assert.equal(
+    studioOptions.headers.get("x-robots-tag"),
+    "noindex, nofollow",
+    "OPTIONS /studio/drafts x-robots-tag",
+  );
+  assertApiSecurityHeaders(studioOptions, "OPTIONS /studio/drafts");
+  assert.equal(
+    (await studioOptions.arrayBuffer()).byteLength,
+    0,
+    "OPTIONS /studio/drafts has a body",
+  );
+  if (origin === "https://webfortune.app") {
+    assert.equal(
+      studioOptions.headers.get("access-control-allow-origin"),
+      origin,
+      "OPTIONS /studio/drafts access-control-allow-origin",
+    );
+    assert.equal(
+      studioOptions.headers.get("access-control-allow-credentials"),
+      "true",
+      "OPTIONS /studio/drafts access-control-allow-credentials",
+    );
+    assert.equal(
+      studioOptions.headers.get("access-control-allow-methods"),
+      "GET, POST, OPTIONS",
+      "OPTIONS /studio/drafts access-control-allow-methods",
+    );
+  }
+}
+
 if (corpusLocked) {
   const headHealth = await request("/health", 200, "HEAD");
   assert.equal(headHealth.headers.get("content-type"), healthType);
@@ -157,6 +226,7 @@ if (corpusLocked) {
   assertContentLengthIfPresent(headHealth, healthLength, "HEAD /health");
 
   await assertScenesIndex();
+  await assertSceneAndStudioOptions();
 
   for (const lockedPath of [
     "/",
@@ -478,6 +548,7 @@ if (brandedCache !== null) {
   assert.equal(ranged.headers.get("x-og-cache"), "hit", "Range /og.png cache");
 }
 await assertScenesIndex();
+await assertSceneAndStudioOptions();
 
 // Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
 // in local dev without Access vars, 401 on the Worker, or 302 at the edge).

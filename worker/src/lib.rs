@@ -227,11 +227,7 @@ mod runtime {
 
         // Handle scene/studio OPTIONS preflight before auth and rate limits.
         if let Some(SceneRoute::Options { studio, allow }) = scenes::parse_route(&method, &path) {
-            let reply = Reply {
-                status: 204,
-                headers: vec![("allow", allow.to_string())],
-                body: String::new(),
-            };
+            let reply = scenes::options_reply(allow);
             let response = if studio || via_studio_proxy {
                 studio_text_response(reply, &request, &env, &method, allow)?
             } else {
@@ -434,11 +430,7 @@ mod runtime {
                 }
             }
             SceneRoute::Options { studio, allow } => {
-                let reply = Reply {
-                    status: 204,
-                    headers: vec![("allow", allow.to_string())],
-                    body: String::new(),
-                };
+                let reply = scenes::options_reply(allow);
                 if studio {
                     studio_text_response(reply, request, env, method, allow)
                 } else {
@@ -1642,6 +1634,7 @@ mod runtime {
         for (name, value) in reply.headers {
             response.headers_mut().set(name, &value)?;
         }
+        apply_api_security_headers(&mut response)?;
         maybe_head(response, method == "HEAD")
     }
 
@@ -1671,6 +1664,7 @@ mod runtime {
         for (name, value) in reply.headers {
             response.headers_mut().set(name, &value)?;
         }
+        apply_api_security_headers(&mut response)?;
         maybe_head(response, method == "HEAD")
     }
 

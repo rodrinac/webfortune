@@ -1262,6 +1262,21 @@ pub fn apply_studio_headers(
     }
 }
 
+/// Build a `204 No Content` preflight reply for `/scenes/*` or `/studio/*`
+/// routes with `Allow` and `API_SECURITY_HEADERS`.
+pub fn options_reply(allow: &str) -> Reply {
+    let mut headers = Vec::with_capacity(1 + security::API_SECURITY_HEADERS.len());
+    headers.push(("allow", allow.to_string()));
+    for &(name, val) in security::API_SECURITY_HEADERS {
+        headers.push((name, val.to_string()));
+    }
+    Reply {
+        status: 204,
+        headers,
+        body: String::new(),
+    }
+}
+
 pub fn json_reply<T: Serialize>(status: u16, value: &T, cache_control: &str) -> Reply {
     let body = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
     let mut headers = vec![
@@ -2436,6 +2451,125 @@ mod tests {
                 header_value(&reply, name),
                 Some(expected),
                 "after CORS: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_scene_options_reply_includes_api_security_headers_and_cors() {
+        let Some(SceneRoute::Options { studio, allow }) =
+            parse_route("OPTIONS", "/scenes/index.json")
+        else {
+            panic!("expected SceneRoute::Options for /scenes/index.json");
+        };
+        assert!(!studio);
+        assert_eq!(allow, "GET, HEAD, OPTIONS");
+
+        let mut reply = options_reply(allow);
+        api::apply_cors(
+            &mut reply,
+            "OPTIONS",
+            Some("https://webfortune.app"),
+            "https://webfortune.app,https://rodrinac.github.io",
+        );
+
+        assert_eq!(reply.status, 204);
+        assert!(reply.body.is_empty());
+        assert_eq!(header_value(&reply, "allow"), Some("GET, HEAD, OPTIONS"));
+        assert_eq!(
+            header_value(&reply, "access-control-allow-origin"),
+            Some("https://webfortune.app")
+        );
+        assert_eq!(
+            header_value(&reply, "access-control-allow-methods"),
+            Some("GET,OPTIONS")
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(header_value(&reply, name), Some(expected), "{name}");
+        }
+
+        let mut untrusted = options_reply(allow);
+        api::apply_cors(
+            &mut untrusted,
+            "OPTIONS",
+            Some("https://evil.example"),
+            "https://webfortune.app,https://rodrinac.github.io",
+        );
+        assert_eq!(
+            header_value(&untrusted, "access-control-allow-origin"),
+            None
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(
+                header_value(&untrusted, name),
+                Some(expected),
+                "untrusted origin {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn studio_options_reply_includes_api_security_headers_and_cors() {
+        let Some(SceneRoute::Options { studio, allow }) = parse_route("OPTIONS", "/studio/drafts")
+        else {
+            panic!("expected SceneRoute::Options for /studio/drafts");
+        };
+        assert!(studio);
+        assert_eq!(allow, "GET, POST, OPTIONS");
+
+        let mut trusted = options_reply(allow);
+        apply_studio_headers(
+            &mut trusted,
+            "OPTIONS",
+            Some("https://webfortune.app"),
+            "https://webfortune.app",
+            allow,
+        );
+        assert_eq!(trusted.status, 204);
+        assert!(trusted.body.is_empty());
+        assert_eq!(header_value(&trusted, "allow"), Some("GET, POST, OPTIONS"));
+        assert_eq!(
+            header_value(&trusted, "x-robots-tag"),
+            Some("noindex, nofollow")
+        );
+        assert_eq!(
+            header_value(&trusted, "access-control-allow-origin"),
+            Some("https://webfortune.app")
+        );
+        assert_eq!(
+            header_value(&trusted, "access-control-allow-credentials"),
+            Some("true")
+        );
+        assert_eq!(
+            header_value(&trusted, "access-control-allow-methods"),
+            Some("GET, POST, OPTIONS")
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(header_value(&trusted, name), Some(expected), "{name}");
+        }
+
+        let mut untrusted = options_reply(allow);
+        apply_studio_headers(
+            &mut untrusted,
+            "OPTIONS",
+            Some("https://rodrinac.github.io"),
+            "https://webfortune.app",
+            allow,
+        );
+        assert_eq!(untrusted.status, 204);
+        assert_eq!(
+            header_value(&untrusted, "x-robots-tag"),
+            Some("noindex, nofollow")
+        );
+        assert_eq!(
+            header_value(&untrusted, "access-control-allow-origin"),
+            None
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(
+                header_value(&untrusted, name),
+                Some(expected),
+                "untrusted origin {name}"
             );
         }
     }
