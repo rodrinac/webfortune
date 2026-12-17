@@ -500,6 +500,38 @@ mod runtime {
         Ok(())
     }
 
+    async fn cached_public_scene_response(
+        cache: &Cache,
+        cache_key: &str,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Option<Response>> {
+        let Some(mut cached) = cache.get(cache_key, true).await? else {
+            return Ok(None);
+        };
+        let headers = cached.headers().clone();
+        *cached.headers_mut() = headers;
+        apply_api_security_headers(&mut cached)?;
+        apply_cors_headers(&mut cached, request, env, method)?;
+        Ok(Some(maybe_head(cached, method == "HEAD")?))
+    }
+
+    async fn finish_public_scene_response(
+        cache: &Cache,
+        cache_key: &str,
+        mut response: Response,
+        request: &Request,
+        env: &Env,
+        method: &str,
+    ) -> Result<Response> {
+        apply_api_security_headers(&mut response)?;
+        let cached = response.cloned()?;
+        let _ = cache.put(cache_key, cached).await;
+        apply_cors_headers(&mut response, request, env, method)?;
+        maybe_head(response, method == "HEAD")
+    }
+
     async fn public_index_response(
         request: &Request,
         env: &Env,
@@ -517,27 +549,21 @@ mod runtime {
 
         let cache = Cache::default();
         let cache_key = scenes::index_cache_key();
-        if let Some(mut cached) = cache.get(cache_key, true).await? {
-            let headers = cached.headers().clone();
-            *cached.headers_mut() = headers;
-            apply_api_security_headers(&mut cached)?;
-            apply_cors_headers(&mut cached, request, env, method)?;
-            return maybe_head(cached, method == "HEAD");
+        if let Some(response) =
+            cached_public_scene_response(&cache, cache_key, request, env, method).await?
+        {
+            return Ok(response);
         }
 
         let stored: SceneIndex = read_r2_json(&bucket, scenes::INDEX_KEY)
             .await
             .unwrap_or_default();
-        let filtered = scenes::filter_public_index(&stored, today);
-        let reply = scenes::json_reply(200, &filtered, "public, max-age=300");
+        let reply = scenes::public_index_reply(&stored, today);
         let mut response = Response::ok(reply.body)?.with_status(reply.status);
         for (name, value) in reply.headers {
             response.headers_mut().set(name, &value)?;
         }
-        let cached = response.cloned()?;
-        let _ = cache.put(cache_key, cached).await;
-        apply_cors_headers(&mut response, request, env, method)?;
-        maybe_head(response, method == "HEAD")
+        finish_public_scene_response(&cache, cache_key, response, request, env, method).await
     }
 
     async fn public_manifest_response(
@@ -556,12 +582,10 @@ mod runtime {
         };
         let cache = Cache::default();
         let cache_key = scenes::manifest_cache_key(locale, date);
-        if let Some(mut cached) = cache.get(cache_key.as_str(), true).await? {
-            let headers = cached.headers().clone();
-            *cached.headers_mut() = headers;
-            apply_api_security_headers(&mut cached)?;
-            apply_cors_headers(&mut cached, request, env, method)?;
-            return maybe_head(cached, method == "HEAD");
+        if let Some(response) =
+            cached_public_scene_response(&cache, cache_key.as_str(), request, env, method).await?
+        {
+            return Ok(response);
         }
 
         let key = scenes::published_manifest_key(locale, date);
@@ -575,11 +599,8 @@ mod runtime {
         response
             .headers_mut()
             .set("cache-control", "public, max-age=31536000, immutable")?;
-        apply_api_security_headers(&mut response)?;
-        let cached = response.cloned()?;
-        let _ = cache.put(cache_key.as_str(), cached).await;
-        apply_cors_headers(&mut response, request, env, method)?;
-        maybe_head(response, method == "HEAD")
+        finish_public_scene_response(&cache, cache_key.as_str(), response, request, env, method)
+            .await
     }
 
     async fn public_frame_response(
@@ -599,12 +620,10 @@ mod runtime {
         };
         let cache = Cache::default();
         let cache_key = scenes::frame_cache_key(locale, date, frame);
-        if let Some(mut cached) = cache.get(cache_key.as_str(), true).await? {
-            let headers = cached.headers().clone();
-            *cached.headers_mut() = headers;
-            apply_api_security_headers(&mut cached)?;
-            apply_cors_headers(&mut cached, request, env, method)?;
-            return maybe_head(cached, method == "HEAD");
+        if let Some(response) =
+            cached_public_scene_response(&cache, cache_key.as_str(), request, env, method).await?
+        {
+            return Ok(response);
         }
 
         let key = scenes::published_frame_key(locale, date, frame);
@@ -616,11 +635,8 @@ mod runtime {
         response
             .headers_mut()
             .set("cache-control", "public, max-age=31536000, immutable")?;
-        apply_api_security_headers(&mut response)?;
-        let cached = response.cloned()?;
-        let _ = cache.put(cache_key.as_str(), cached).await;
-        apply_cors_headers(&mut response, request, env, method)?;
-        maybe_head(response, method == "HEAD")
+        finish_public_scene_response(&cache, cache_key.as_str(), response, request, env, method)
+            .await
     }
 
     fn require_bucket(env: &Env) -> std::result::Result<Bucket, Reply> {

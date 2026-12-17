@@ -30,6 +30,7 @@ pub const MAX_ALT_BYTES: usize = 240;
 const INITIAL_BODY_RESERVE_BYTES: usize = 8 * 1024;
 
 pub const INDEX_KEY: &str = "scenes/v1/index.json";
+pub const PUBLIC_INDEX_CACHE_CONTROL: &str = "public, max-age=300";
 pub const DRAFTS_PREFIX: &str = "drafts/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -839,6 +840,13 @@ pub fn validate_fortune_eligibility(fortune_body: &str) -> std::result::Result<(
         return Err("Fortune exceeds the 160 UTF-8 byte short-scene limit.");
     }
     Ok(())
+}
+
+/// Filter a scene index for public consumption and build the cacheable `200`
+/// JSON reply with `API_SECURITY_HEADERS` and `PUBLIC_INDEX_CACHE_CONTROL`.
+pub fn public_index_reply(stored: &SceneIndex, today_utc: &str) -> Reply {
+    let filtered = filter_public_index(stored, today_utc);
+    json_reply(200, &filtered, PUBLIC_INDEX_CACHE_CONTROL)
 }
 
 /// Filter a scene index for public consumption: drops future-scheduled dates
@@ -2357,5 +2365,78 @@ mod tests {
         };
         let serialized = serde_json::to_vec(&max_draft).unwrap();
         assert!(serialized.len() < MAX_STUDIO_JSON_BYTES / 4);
+    }
+
+    #[test]
+    fn public_index_reply_includes_api_security_headers_and_cache_control() {
+        let mut index = SceneIndex::default();
+        upsert_index_entry(
+            &mut index,
+            SceneIndexEntry {
+                date: "2026-12-01".into(),
+                locale: "de".into(),
+                fortune_id: "murphy-38".into(),
+                category: "murphy".into(),
+                cow: "kangaroo".into(),
+                think: false,
+                style_version: "v1".into(),
+                asset_prefix: "scenes/v1/de/2026-12-01".into(),
+                alt: "Published scene.".into(),
+            },
+        );
+        upsert_index_entry(
+            &mut index,
+            SceneIndexEntry {
+                date: "2026-12-05".into(),
+                locale: "pt".into(),
+                fortune_id: "brasil-1".into(),
+                category: "brasil".into(),
+                cow: "default".into(),
+                think: false,
+                style_version: "v1".into(),
+                asset_prefix: "scenes/v1/pt/2026-12-05".into(),
+                alt: "Future scene.".into(),
+            },
+        );
+
+        let mut reply = public_index_reply(&index, "2026-12-01");
+        assert_eq!(reply.status, 200);
+        assert_eq!(
+            header_value(&reply, "content-type"),
+            Some("application/json; charset=utf-8")
+        );
+        assert_eq!(
+            header_value(&reply, "cache-control"),
+            Some(PUBLIC_INDEX_CACHE_CONTROL)
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(header_value(&reply, name), Some(expected), "{name}");
+        }
+
+        let parsed: SceneIndex = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(parsed.scenes.len(), 1);
+        assert_eq!(parsed.scenes[0].fortune_id, "murphy-38");
+
+        api::apply_cors(
+            &mut reply,
+            "GET",
+            Some("https://webfortune.app"),
+            "https://webfortune.app,https://rodrinac.github.io",
+        );
+        assert_eq!(
+            header_value(&reply, "access-control-allow-origin"),
+            Some("https://webfortune.app")
+        );
+        assert_eq!(
+            header_value(&reply, "cache-control"),
+            Some(PUBLIC_INDEX_CACHE_CONTROL)
+        );
+        for &(name, expected) in security::API_SECURITY_HEADERS {
+            assert_eq!(
+                header_value(&reply, name),
+                Some(expected),
+                "after CORS: {name}"
+            );
+        }
     }
 }
