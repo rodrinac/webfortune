@@ -893,6 +893,12 @@ export default function AnimatedApp() {
         void handleToggleFullscreen();
         return;
       }
+      if (event.key === "c" || event.key === "C") {
+        if (!activeManifest) return;
+        event.preventDefault();
+        void handleCopyLink();
+        return;
+      }
       if (event.key === "ArrowLeft" && selection.prevScene) {
         event.preventDefault();
         const prevDate = selection.prevScene.date;
@@ -921,6 +927,7 @@ export default function AnimatedApp() {
     activeManifest,
     fullscreenSupported,
     handleJumpBeat,
+    handleCopyLink,
     handleReplay,
     handleToggleFullscreen,
     handleToggleLoop,
@@ -1507,6 +1514,8 @@ export default function AnimatedApp() {
               <kbd data-slot="kbd">R</kbd> {copy.replay}
               {" · "}
               <kbd data-slot="kbd">L</kbd> {copy.loop}
+              {" · "}
+              <kbd data-slot="kbd">C</kbd> {copy.copyLink}
               {" · "}
               <kbd data-slot="kbd">1</kbd>–<kbd data-slot="kbd">4</kbd> {copy.beatsLabel}
               {filters.showDateFilter ? (

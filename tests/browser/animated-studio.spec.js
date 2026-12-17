@@ -372,6 +372,20 @@ test("default home / copies the scene permalink link", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => window.__copied)).toEqual([
     `${new URL(page.url()).origin}/?locale=en&date=2026-12-03`,
   ]);
+
+  // C keyboard shortcut copies the same permalink and is guarded like other shortcuts.
+  await page.keyboard.press("Control+c");
+  expect(await page.evaluate(() => window.__copied.length)).toBe(1);
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("c");
+  await expect(copyLink).toContainText("Copied");
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(2);
+  expect(await page.evaluate(() => window.__copied[1])).toBe(
+    `${new URL(page.url()).origin}/?locale=en&date=2026-12-03`,
+  );
 });
 
 test("default home / supports timeline scrubber, beat jumps, replay, stage click, and keyboard shortcuts", async ({
@@ -573,6 +587,7 @@ test("default home / supports loop toggle, end-of-scene stop, L shortcut, and pe
   await expect(loopBtn).toHaveAttribute("aria-label", "Loop");
   await expect(loopBtn).toHaveAttribute("title", "Loop");
   await expect(page.locator("#animated-shortcuts")).toContainText("L Loop");
+  await expect(page.locator("#animated-shortcuts")).toContainText("C Copy link");
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
