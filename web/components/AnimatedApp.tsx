@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  ClipboardCopy,
   Copy,
   ExternalLink,
   Image as ImageIcon,
@@ -100,6 +101,8 @@ interface LocaleCopy {
   beat: (n: number) => string;
   still: string;
   downloadStill: string;
+  copyImage: string;
+  copyImageFailed: string;
   downloadClip: string;
   buildingClip: string;
   share: string;
@@ -153,6 +156,8 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     beat: (n) => `Beat ${n} of ${SCENE_BEAT_COUNT}`,
     still: "Still image",
     downloadStill: "Download image",
+    copyImage: "Copy image",
+    copyImageFailed: "Could not copy the image. Try downloading it instead.",
     downloadClip: "Download clip",
     buildingClip: "Encoding clip…",
     share: "Share scene",
@@ -206,6 +211,8 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     beat: (n) => `Szene ${n} von ${SCENE_BEAT_COUNT}`,
     still: "Standbild",
     downloadStill: "Bild herunterladen",
+    copyImage: "Bild kopieren",
+    copyImageFailed: "Das Bild konnte nicht kopiert werden. Lade es stattdessen herunter.",
     downloadClip: "Clip herunterladen",
     buildingClip: "Clip wird erstellt…",
     share: "Szene teilen",
@@ -258,6 +265,8 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     beat: (n) => `Escena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagen fija",
     downloadStill: "Descargar imagen",
+    copyImage: "Copiar imagen",
+    copyImageFailed: "No se pudo copiar la imagen. Intenta descargarla en su lugar.",
     downloadClip: "Descargar clip",
     buildingClip: "Creando clip…",
     share: "Compartir escena",
@@ -310,6 +319,8 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     beat: (n) => `Cena ${n} de ${SCENE_BEAT_COUNT}`,
     still: "Imagem estática",
     downloadStill: "Baixar imagem",
+    copyImage: "Copiar imagem",
+    copyImageFailed: "Não foi possível copiar a imagem. Tente baixá-la.",
     downloadClip: "Baixar clipe",
     buildingClip: "Montando clipe…",
     share: "Partilhar cena",
@@ -366,6 +377,7 @@ export default function AnimatedApp() {
   const scrubberRef = useRef<HTMLInputElement | null>(null);
   const playerRef = useRef<ScenePlayer | null>(null);
   const loadSeqRef = useRef(0);
+  const copyImageTimerRef = useRef<number | null>(null);
 
   const [allScenes, setAllScenes] = useState<SceneIndexEntry[]>([]);
   const [indexLoaded, setIndexLoaded] = useState(false);
@@ -386,6 +398,7 @@ export default function AnimatedApp() {
   const [playbackSec, setPlaybackSec] = useState(0);
   const [activeBeat, setActiveBeat] = useState(1);
   const [clipSupported, setClipSupported] = useState(false);
+  const [imageCopySupported, setImageCopySupported] = useState(false);
   const [buildingClip, setBuildingClip] = useState(false);
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -393,6 +406,7 @@ export default function AnimatedApp() {
   const [statusError, setStatusError] = useState(false);
   const [shareButtonText, setShareButtonText] = useState<string | null>(null);
   const [copyButtonText, setCopyButtonText] = useState<string | null>(null);
+  const [copiedImage, setCopiedImage] = useState(false);
   const [commandButtonText, setCommandButtonText] = useState<string | null>(null);
   const [linkButtonText, setLinkButtonText] = useState<string | null>(null);
 
@@ -494,6 +508,9 @@ export default function AnimatedApp() {
 
   useEffect(() => {
     setClipSupported(Boolean(detectClientClipMimeType()));
+    setImageCopySupported(
+      typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function",
+    );
 
     if (GA_ID) {
       installGoogleAnalytics(GA_ID);
@@ -563,6 +580,10 @@ export default function AnimatedApp() {
 
     return () => {
       cancelled = true;
+      if (copyImageTimerRef.current !== null) {
+        window.clearTimeout(copyImageTimerRef.current);
+        copyImageTimerRef.current = null;
+      }
       playerRef.current?.destroy();
       playerRef.current = null;
     };
@@ -678,6 +699,38 @@ export default function AnimatedApp() {
       setStatusMessage(copy.loadFailed);
       setStatusError(true);
       trackSceneEvent("scene_download", { format: "png", result: "failed" });
+    }
+  };
+
+  const handleCopyImage = async () => {
+    if (!activeManifest || !playerRef.current) return;
+    try {
+      if (
+        typeof ClipboardItem === "undefined" ||
+        typeof navigator.clipboard?.write !== "function"
+      ) {
+        throw new Error("CLIPBOARD_IMAGE_UNSUPPORTED");
+      }
+      const item = new ClipboardItem({
+        "image/png": playerRef.current.exportPngBlob(),
+      });
+      await navigator.clipboard.write([item]);
+      if (statusError) {
+        setStatusMessage("");
+        setStatusError(false);
+      }
+      if (copyImageTimerRef.current !== null) {
+        window.clearTimeout(copyImageTimerRef.current);
+      }
+      setCopiedImage(true);
+      copyImageTimerRef.current = window.setTimeout(() => {
+        setCopiedImage(false);
+        copyImageTimerRef.current = null;
+      }, 1800);
+      trackSceneEvent("scene_share", { format: "png", result: "copied_image" });
+    } catch {
+      setStatusMessage(copy.copyImageFailed);
+      setStatusError(true);
     }
   };
 
@@ -1452,6 +1505,25 @@ export default function AnimatedApp() {
                 <ImageIcon aria-hidden="true" />
                 <span id="download-still-label">{copy.downloadStill}</span>
               </button>
+              {imageCopySupported ? (
+                <button
+                  data-slot="button"
+                  data-variant="outline"
+                  type="button"
+                  id="copy-image"
+                  disabled={!activeManifest}
+                  onClick={handleCopyImage}
+                >
+                  {copiedImage ? (
+                    <Check aria-hidden="true" />
+                  ) : (
+                    <ClipboardCopy aria-hidden="true" />
+                  )}
+                  <span id="copy-image-label">
+                    {copiedImage ? copy.copied : copy.copyImage}
+                  </span>
+                </button>
+              ) : null}
               <button
                 data-slot="button"
                 data-variant="outline"
