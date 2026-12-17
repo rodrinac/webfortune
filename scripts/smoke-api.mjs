@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { assertLiveHstsEndpoints, assertStrictHstsHeader } from "./hsts.mjs";
 import { assertLiveSecurityTxt } from "./security-txt.mjs";
 const base = (process.env.API_URL || "http://127.0.0.1:8080").replace(
   /\/$/,
@@ -12,6 +13,10 @@ const siteUrl = (
   process.env.SKIP_SITE_CHECKS !== "true"
     ? "https://webfortune.app"
     : "")
+).replace(/\/$/, "");
+const wwwSiteUrl = (
+  process.env.WWW_SITE_URL ||
+  (siteUrl === "https://webfortune.app" ? "https://www.webfortune.app" : "")
 ).replace(/\/$/, "");
 
 function assertPng(bytes, label) {
@@ -95,6 +100,10 @@ function assertApiSecurityHeaders(response, label) {
       `${label} ${name}`,
     );
   }
+  assertStrictHstsHeader(
+    response.headers.get("strict-transport-security"),
+    label,
+  );
   assert.notEqual(
     response.headers.get("cross-origin-resource-policy"),
     "same-origin",
@@ -565,6 +574,12 @@ await assertFailClosed("/studio/drafts");
 
 if (siteUrl) {
   await assertLiveSecurityTxt(siteUrl);
+  const hstsTargets = [
+    `${siteUrl}/`,
+    ...(wwwSiteUrl ? [`${wwwSiteUrl}/`] : []),
+    `${base}/health`,
+  ];
+  await assertLiveHstsEndpoints(hstsTargets);
 }
 
 assert.ok(
