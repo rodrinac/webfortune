@@ -130,6 +130,23 @@ async function assertFailClosed(path) {
   );
 }
 
+async function assertScenesIndex() {
+  const scenesIndex = await request("/scenes/index.json");
+  assert.match(
+    scenesIndex.headers.get("content-type") || "",
+    /application\/json/,
+    "/scenes/index.json content-type",
+  );
+  assert.equal(
+    scenesIndex.headers.get("cache-control"),
+    "public, max-age=300",
+    "/scenes/index.json cache-control",
+  );
+  const scenesPayload = await scenesIndex.json();
+  assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
+  assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
+}
+
 if (corpusLocked) {
   const headHealth = await request("/health", 200, "HEAD");
   assert.equal(headHealth.headers.get("content-type"), healthType);
@@ -139,15 +156,7 @@ if (corpusLocked) {
   }
   assertContentLengthIfPresent(headHealth, healthLength, "HEAD /health");
 
-  const scenesIndex = await request("/scenes/index.json");
-  assert.match(
-    scenesIndex.headers.get("content-type") || "",
-    /application\/json/,
-    "/scenes/index.json content-type",
-  );
-  const scenesPayload = await scenesIndex.json();
-  assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
-  assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
+  await assertScenesIndex();
 
   for (const lockedPath of [
     "/",
@@ -163,9 +172,7 @@ if (corpusLocked) {
   // them without cookies, and the permalink already shows the same fortune.
   await png("/og.png");
   await png("/og.png?locale=pt&cow=default");
-  console.log(`API smoke checks passed (corpus locked): ${base}`);
-  process.exit(0);
-}
+} else {
 
 const locales = await (await request("/locales")).json();
 assert.deepEqual(
@@ -470,22 +477,19 @@ assert.equal(rangedBytes.length, brandedLength);
 if (brandedCache !== null) {
   assert.equal(ranged.headers.get("x-og-cache"), "hit", "Range /og.png cache");
 }
-const scenesIndex = await request("/scenes/index.json");
-assert.match(
-  scenesIndex.headers.get("content-type") || "",
-  /application\/json/,
-  "/scenes/index.json content-type",
-);
-const scenesPayload = await scenesIndex.json();
-assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
-assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
+await assertScenesIndex();
 
 // Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
 // in local dev without Access vars, 401 on the Worker, or 302 at the edge).
 await assertFailClosed("/studio/drafts");
+}
 
 assert.ok(
   requests <= SMOKE_REQUEST_BUDGET,
   `smoke sent ${requests} requests; budget is ${SMOKE_REQUEST_BUDGET} so health probes fit in the 50/10s limit`,
 );
-console.log(`API smoke checks passed: ${base}`);
+console.log(
+  corpusLocked
+    ? `API smoke checks passed (corpus locked): ${base}`
+    : `API smoke checks passed: ${base}`,
+);
