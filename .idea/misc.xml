@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="SettingPersistent">
+    <option name="settingEntity">
+      <SettingEntity>
+        <option name="channelId" value="-b81h1JYb0xYJcYc5wuMEdk4SoTcQLZs7IaWD0ecgDsVaLlxaxxh4N8ATCWRFQ0HMvkbCiTn1pdE8aTaMCi7ueGSxttr9ObDJ41rISZKM1yi6XlRfLfZsuzMVjshVzIZzhn7DJtj" />
+        <option name="didAccessToken" value="eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJkYXRhIjoiNFFhandTSHRuQzlMS1NTb2hoQTZJRWJmcHhZR2tGWEp1M3FDd0twMjZVYkhRVVB5WTF1U1lGSzVjRnJJWHBwYVYyWHRManlPVlRYVkFNS0dId211UmNzb2orbnJWU3NZUUo4VC82VmJrMUg2ZzBXd0lYM3NEOWlHeFJBdERaODhKK1VDcFBIbHJhWWxLU3p0bnNCR2J2eENTTnpEQVR1NG9VcUF3aklmZmlnY1RpbCtJaUNVbTJsNkJwSEJLcVd5Ni8waWpsQXozSk5pK21WT3FFKzdSWUx2djdUSkhQUGpBNDREMDQzUjVGUUY0MmZnVnQvZFBLRUtPMG5jTUdtckRNRGhSN0tJMVQ1VkVSLy9HZUdNTUE9PSIsImV4cCI6MTc1NDQwNTg2M30.OKMpL9vVT0XOFX1O1ccPeLtRk0xt85Uzb1Pw7dk4hFY" />
+        <option name="modelType" value="Deepseek-32" />
+        <option name="uid" value="e3d6ea011e0d7b71a5fce3870235c149171530dcf8d806dd66a67ed9236a31e0" />
+      </SettingEntity>
+    </option>
+  </component>
+</project>
