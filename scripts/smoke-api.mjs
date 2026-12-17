@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
+import { assertLiveSecurityTxt } from "./security-txt.mjs";
 const base = (process.env.API_URL || "http://127.0.0.1:8080").replace(
   /\/$/,
   "",
 );
 const origin = process.env.CORS_ORIGIN;
 const corpusLocked = process.env.CORPUS_LOCKED !== "false";
+const siteUrl = (
+  process.env.SITE_URL ||
+  (base === "https://api.webfortune.app" &&
+  process.env.SKIP_SITE_CHECKS !== "true"
+    ? "https://webfortune.app"
+    : "")
+).replace(/\/$/, "");
 
 function assertPng(bytes, label) {
   assert.equal(
@@ -553,6 +561,10 @@ await assertSceneAndStudioOptions();
 // Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
 // in local dev without Access vars, 401 on the Worker, or 302 at the edge).
 await assertFailClosed("/studio/drafts");
+}
+
+if (siteUrl) {
+  await assertLiveSecurityTxt(siteUrl);
 }
 
 assert.ok(

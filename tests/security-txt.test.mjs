@@ -1,102 +1,29 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { startPreviewServer } from "../scripts/preview-server.mjs";
+import {
+  ADVISORY_URL,
+  assertLiveSecurityTxt,
+  assertWorkflowIncludesHiddenFiles,
+  CANONICAL_URL,
+  parseAndValidateSecurityTxt,
+  POLICY_URL,
+} from "../scripts/security-txt.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const ADVISORY_URL =
-  "https://github.com/rodrinac/webfortune/security/advisories/new";
-const POLICY_URL =
-  "https://github.com/rodrinac/webfortune/blob/main/SECURITY.md";
-const CANONICAL_URL = "https://webfortune.app/.well-known/security.txt";
-const ONE_YEAR_MS = 365 * 24 * 60 * 60 * 1000;
-const RFC3339_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-
-function parseAndValidateSecurityTxt(text, { now = Date.now() } = {}) {
-  assert.equal(typeof text, "string", "security.txt must be a string");
-  assert.ok(text.endsWith("\n"), "security.txt must end with a newline");
-
-  const fields = new Map();
-  const lines = text.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line === "" || line.startsWith("#")) continue;
-    const match = line.match(/^([A-Za-z][A-Za-z0-9-]*):[ \t]+(\S.*)$/);
-    assert.ok(match, `Invalid RFC 9116 line ${index + 1}: ${line}`);
-    const [, rawName, rawValue] = match;
-    const name = rawName.toLowerCase();
-    const value = rawValue.trim();
-    const list = fields.get(name) ?? [];
-    list.push(value);
-    fields.set(name, list);
-  }
-
-  const contacts = fields.get("contact") ?? [];
-  assert.ok(contacts.length > 0, "security.txt is missing required Contact");
-  for (const contact of contacts) {
-    assert.match(
-      contact,
-      /^(https:\/\/|mailto:|tel:)/,
-      `Contact must use https://, mailto:, or tel: (${contact})`,
-    );
-  }
-
-  const expiresList = fields.get("expires") ?? [];
-  assert.equal(
-    expiresList.length,
-    1,
-    "security.txt must contain exactly one Expires field",
-  );
-  const expiresRaw = expiresList[0];
-  assert.match(
-    expiresRaw,
-    RFC3339_RE,
-    `Expires must be an RFC 3339 timestamp (${expiresRaw})`,
-  );
-  const expiresMs = Date.parse(expiresRaw);
-  assert.ok(!Number.isNaN(expiresMs), `Unparseable Expires date: ${expiresRaw}`);
-  assert.ok(
-    expiresMs > now,
-    `security.txt Expires date (${expiresRaw}) is in the past`,
-  );
-  assert.ok(
-    expiresMs - now <= ONE_YEAR_MS,
-    `security.txt Expires date (${expiresRaw}) is more than one year ahead`,
-  );
-
-  for (const uriField of ["policy", "canonical", "acknowledgments", "encryption", "hiring", "csaf"]) {
-    for (const value of fields.get(uriField) ?? []) {
-      const parsed = new URL(value);
-      assert.equal(
-        parsed.protocol,
-        "https:",
-        `${uriField} must use https:// (${value})`,
-      );
-    }
-  }
-
-  const languages = fields.get("preferred-languages") ?? [];
-  assert.ok(
-    languages.length <= 1,
-    "Preferred-Languages must not appear more than once",
-  );
-  if (languages.length === 1) {
-    for (const tag of languages[0].split(",").map((part) => part.trim())) {
-      assert.match(
-        tag,
-        /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/,
-        `Invalid language tag in Preferred-Languages: ${tag}`,
-      );
-    }
-  }
-
-  return fields;
-}
 
 function validateBuiltSecurityTxt(outDir, options) {
   const builtPath = join(outDir, ".well-known/security.txt");
@@ -170,6 +97,103 @@ test("SECURITY.md documents scope, supported version, private reporting, and exp
   assert.match(securityMd, /do \*\*not\*\* open a public GitHub issue/i);
 });
 
+function listDotEntries(dir, prefix = "") {
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.name.startsWith(".")) {
+      found.push(rel);
+    }
+    if (entry.isDirectory()) {
+      found.push(...listDotEntries(join(dir, entry.name), rel));
+    }
+  }
+  return found.sort();
+}
+
+test("deploy workflows enable include-hidden-files for Pages uploads", () => {
+  for (const relPath of [
+    ".github/workflows/deploy.yml",
+    ".github/workflows/deploy-manual.yml",
+  ]) {
+    const source = readFileSync(join(root, relPath), "utf8");
+    assertWorkflowIncludesHiddenFiles(source, relPath);
+  }
+
+  assert.throws(
+    () =>
+      assertWorkflowIncludesHiddenFiles(
+        `steps:\n  - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0\n    with:\n      path: dist\n`,
+        "missing.yml",
+      ),
+    /missing include-hidden-files: true/,
+  );
+
+  assert.throws(
+    () =>
+      assertWorkflowIncludesHiddenFiles(
+        `steps:\n  - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0\n    with:\n      path: dist\n      include-hidden-files: false\n`,
+        "false.yml",
+      ),
+    /must set include-hidden-files: true/,
+  );
+});
+
+test("assertLiveSecurityTxt validates status, content-type, body, and expiry", async () => {
+  const source = readFileSync(
+    join(root, "web/public/.well-known/security.txt"),
+    "utf8",
+  );
+  await assertLiveSecurityTxt("https://webfortune.app", {
+    fetchImpl: async () =>
+      new Response(source, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
+    expectedBody: source,
+  });
+
+  await assert.rejects(
+    () =>
+      assertLiveSecurityTxt("https://webfortune.app", {
+        fetchImpl: async () =>
+          new Response("Not found", {
+            status: 404,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      }),
+    /200/,
+  );
+
+  await assert.rejects(
+    () =>
+      assertLiveSecurityTxt("https://webfortune.app", {
+        fetchImpl: async () =>
+          new Response(source, {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+      }),
+    /content-type/,
+  );
+
+  const expired = source.replace(
+    /^Expires: .*$/m,
+    "Expires: 2020-01-01T00:00:00.000Z",
+  );
+  await assert.rejects(
+    () =>
+      assertLiveSecurityTxt("https://webfortune.app", {
+        fetchImpl: async () =>
+          new Response(expired, {
+            status: 200,
+            headers: { "content-type": "text/plain" },
+          }),
+      }),
+    /in the past/,
+  );
+});
+
 test("the production build ships /.well-known/security.txt and serves it as 200 text/plain", async () => {
   const outDir = join(root, "build/security-txt-dist");
   execFileSync(
@@ -189,6 +213,12 @@ test("the production build ships /.well-known/security.txt and serves it as 200 
     },
   );
 
+  assert.deepEqual(
+    listDotEntries(outDir),
+    [".well-known"],
+    "only .well-known should be published as a dot-entry in dist",
+  );
+
   const source = readFileSync(
     join(root, "web/public/.well-known/security.txt"),
     "utf8",
@@ -202,15 +232,7 @@ test("the production build ships /.well-known/security.txt and serves it as 200 
 
   const server = await startPreviewServer({ outDir, host: "127.0.0.1", port: 0 });
   try {
-    const response = await fetch(`${server.url}/.well-known/security.txt`);
-    assert.equal(response.status, 200);
-    assert.match(
-      response.headers.get("content-type") ?? "",
-      /^text\/plain\b/i,
-    );
-    const body = await response.text();
-    assert.equal(body, source);
-    parseAndValidateSecurityTxt(body);
+    await assertLiveSecurityTxt(server.url, { expectedBody: source });
   } finally {
     await server.close();
   }
