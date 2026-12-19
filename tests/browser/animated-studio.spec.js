@@ -292,6 +292,60 @@ test("default home / expands growing filters as more daily scenes exist and hand
   await expect(page.locator("#meta-cow")).toHaveText("duck");
 });
 
+test("default home / clear filters resets character and topic filters", async ({ page }) => {
+  const scene = (date, fortuneId, category, cow, alt) => ({
+    date,
+    locale: "en",
+    fortuneId,
+    category,
+    cow,
+    think: false,
+    styleVersion: "v1",
+    assetPrefix: `scenes/v1/en/${date}`,
+    alt,
+  });
+  const scenes = [
+    scene("2026-12-01", "murphy-1", "murphy", "kangaroo", "Kangaroo with a map."),
+    scene("2026-11-30", "computer-1", "computer", "duck", "Duck debugging a server rack."),
+    scene("2026-11-29", "murphy-4", "murphy", "fox", "Fox ponders a falling toast."),
+  ];
+  const fortunes = ["Latest fortune.", "No backup, no pity.", "Toast lands butter side down."];
+  const manifests = Object.fromEntries(
+    scenes.map((s, i) => [
+      `en/${s.date}`,
+      { ...s, version: 1, fortune: fortunes[i], frames: [] },
+    ]),
+  );
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/?locale=en");
+
+  const clear = page.locator("#clear-filters-btn");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  await expect(clear).toBeHidden();
+
+  await page.locator("#cow-filter").selectOption("duck");
+  await expect(page.locator("#scene-caption")).toHaveText("No backup, no pity.");
+  await expect(clear).toBeVisible();
+  await expect(clear).toHaveText("Clear filters");
+
+  await page.locator("#category-filter").selectOption("computer");
+  await expect(clear).toBeVisible();
+
+  await clear.click();
+  await expect(page.locator("#cow-filter")).toHaveValue("");
+  await expect(page.locator("#category-filter")).toHaveValue("");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  await expect(clear).toBeHidden();
+  await expect(page.locator("#cow-filter")).toBeFocused();
+
+  await page.locator("#category-filter").selectOption("murphy");
+  await expect(clear).toBeVisible();
+  await clear.click();
+  await expect(page.locator("#category-filter")).toHaveValue("");
+  await expect(clear).toBeHidden();
+});
+
 test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const scenes = [
