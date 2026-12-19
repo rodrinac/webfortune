@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Share,
   Shuffle,
+  X,
 } from "lucide-react";
 import "../animated.css";
 import {
@@ -87,6 +88,7 @@ interface LocaleCopy {
   topic: string;
   all: string;
   surprise: string;
+  clearFilters: string;
   latest: string;
   play: string;
   pause: string;
@@ -142,6 +144,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Topic",
     all: "All",
     surprise: "Surprise me",
+    clearFilters: "Clear filters",
     latest: "Latest",
     play: "Play",
     pause: "Pause",
@@ -197,6 +200,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Thema",
     all: "Alle",
     surprise: "Zufallsszene",
+    clearFilters: "Filter zurücksetzen",
     latest: "Neueste",
     play: "Abspielen",
     pause: "Pause",
@@ -251,6 +255,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Tema",
     all: "Todos",
     surprise: "Sorpréndeme",
+    clearFilters: "Borrar filtros",
     latest: "Más reciente",
     play: "Reproducir",
     pause: "Pausa",
@@ -305,6 +310,7 @@ const TRANSLATIONS: Record<string, LocaleCopy> = {
     topic: "Tema",
     all: "Todos",
     surprise: "Surpreenda-me",
+    clearFilters: "Limpar filtros",
     latest: "Mais recente",
     play: "Reproduzir",
     pause: "Pausar",
@@ -1001,6 +1007,24 @@ export default function AnimatedApp() {
     filters.showCowFilter ||
     filters.showCategoryFilter ||
     filters.showSurprise;
+  const filtersActive =
+    (filters.showCowFilter || filters.showCategoryFilter) &&
+    Boolean(filterState.cow || filterState.category);
+  const clearFilters = () => {
+    setFilterState((prev) => ({
+      ...prev,
+      cow: "",
+      category: "",
+      date: "",
+      fortune: "",
+      reason: "filter",
+    }));
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById(filters.showCowFilter ? "cow-filter" : "category-filter")
+        ?.focus();
+    });
+  };
 
   return (
     <div id="page" className="page animated-page mx-auto flex min-h-svh w-full min-w-0 flex-col px-12">
@@ -1295,6 +1319,18 @@ export default function AnimatedApp() {
           >
             <Shuffle aria-hidden="true" />
             <span id="surprise-label">{copy.surprise}</span>
+          </button>
+
+          <button
+            data-slot="button"
+            data-variant="outline"
+            type="button"
+            id="clear-filters-btn"
+            hidden={!filtersActive}
+            onClick={clearFilters}
+          >
+            <X aria-hidden="true" />
+            <span id="clear-filters-label">{copy.clearFilters}</span>
           </button>
 
           <span className="archive-count" id="archive-count" aria-live="polite">
