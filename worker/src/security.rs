@@ -12,6 +12,21 @@
 
 use std::fmt;
 
+use serde::Deserialize;
+
+/// Path served by GitHub Pages containing build-time SHA-256 hashes for every
+/// inline `<script>` block in the exported HTML.
+pub const CSP_SCRIPT_HASHES_PATH: &str = "/csp-script-hashes.json";
+
+/// Upper bound on accepted script hashes per build manifest.
+const MAX_SCRIPT_HASHES: usize = 64;
+
+#[derive(Deserialize)]
+struct CspScriptHashManifest {
+    version: u32,
+    hashes: Vec<String>,
+}
+
 /// One year, with subdomains. Keep the Cloudflare zone HSTS at least this
 /// strong so dashboard and Worker policies do not conflict. Do not add
 /// `preload` until every subdomain is HTTPS-only and hstspreload.org is a
@@ -68,6 +83,91 @@ impl fmt::Display for HeaderParseError {
 pub fn html_security_headers() -> Vec<(String, String)> {
     parse_html_security_headers(include_str!("../html-security-headers.txt"))
         .expect("html-security-headers.txt")
+}
+
+/// True when `token` is an exact `'sha256-<43 base64 chars>='` CSP hash source.
+pub fn is_valid_sha256_hash_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    if bytes.len() != 53 {
+        return false;
+    }
+    if !bytes.starts_with(b"'sha256-") || !bytes.ends_with(b"='") {
+        return false;
+    }
+    bytes[8..51]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'+' || *b == b'/')
+}
+
+/// Parses and validates `csp-script-hashes.json`. Returns `None` if the JSON
+/// is malformed, uses an unexpected schema version, is empty, exceeds
+/// [`MAX_SCRIPT_HASHES`], or contains any non-hash token.
+pub fn parse_csp_script_hashes(source: &str) -> Option<Vec<String>> {
+    let manifest: CspScriptHashManifest = serde_json::from_str(source).ok()?;
+    if manifest.version != 1
+        || manifest.hashes.is_empty()
+        || manifest.hashes.len() > MAX_SCRIPT_HASHES
+    {
+        return None;
+    }
+    let mut validated = Vec::with_capacity(manifest.hashes.len());
+    for token in manifest.hashes {
+        if !is_valid_sha256_hash_token(&token) {
+            return None;
+        }
+        if !validated.contains(&token) {
+            validated.push(token);
+        }
+    }
+    Some(validated)
+}
+
+/// Inserts validated SHA-256 hash tokens into the `script-src` directive
+/// immediately after `'self'` (or after `script-src` if `'self'` is absent).
+pub fn apply_script_hashes_to_csp(policy: &str, hashes: &[String]) -> String {
+    if hashes.is_empty() {
+        return policy.to_string();
+    }
+    let mut directives: Vec<String> = policy
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(script) = directives
+        .iter_mut()
+        .find(|part| part.split_whitespace().next() == Some("script-src"))
+    {
+        let mut tokens: Vec<&str> = script.split_whitespace().collect();
+        let insert_at = tokens
+            .iter()
+            .position(|token| *token == "'self'")
+            .map_or(1, |index| index + 1);
+        let mut offset = 0;
+        for hash in hashes {
+            if is_valid_sha256_hash_token(hash) && !tokens.contains(&hash.as_str()) {
+                tokens.insert(insert_at + offset, hash.as_str());
+                offset += 1;
+            }
+        }
+        *script = tokens.join(" ");
+    }
+    directives.join("; ")
+}
+
+/// Returns the HTML security headers with validated build-time SHA-256 script
+/// hashes inserted into `content-security-policy`'s `script-src` directive.
+pub fn html_security_headers_with_script_hashes(hashes: &[String]) -> Vec<(String, String)> {
+    let mut headers = html_security_headers();
+    if !hashes.is_empty() {
+        if let Some((_, value)) = headers
+            .iter_mut()
+            .find(|(name, _)| name == "content-security-policy")
+        {
+            *value = apply_script_hashes_to_csp(value, hashes);
+        }
+    }
+    headers
 }
 
 pub fn parse_html_security_headers(
@@ -154,7 +254,7 @@ mod tests {
         let script = directive(policy, "script-src");
         assert!(script.contains("'self'"));
         assert!(script.contains("https://www.googletagmanager.com"));
-        assert!(script.contains("'unsafe-inline'"));
+        assert!(!script.contains("'unsafe-inline'"));
         assert!(!script.contains("'unsafe-eval'"));
         let style = directive(policy, "style-src");
         assert_eq!(style, "style-src 'self'");
@@ -194,6 +294,7 @@ mod tests {
         let hsts = header(&headers, "strict-transport-security");
         assert_eq!(hsts, STRICT_TRANSPORT_SECURITY);
         assert!(is_long_lived_hsts(hsts));
+        assert!(!hsts.to_ascii_lowercase().contains("preload"));
         assert_eq!(
             header(&headers, "cross-origin-opener-policy"),
             "same-origin"
@@ -246,6 +347,7 @@ mod tests {
         let hsts = header(&headers, "strict-transport-security");
         assert_eq!(hsts, STRICT_TRANSPORT_SECURITY);
         assert!(is_long_lived_hsts(hsts));
+        assert!(!hsts.to_ascii_lowercase().contains("preload"));
     }
 
     #[test]
@@ -294,5 +396,47 @@ mod tests {
         assert!(!is_html_content_type("image/png"));
         assert!(!is_html_content_type("application/octet-stream"));
         assert!(!is_html_content_type(""));
+    }
+
+    #[test]
+    fn validates_and_applies_sha256_script_hashes() {
+        let h1 = "'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKeo='";
+        let h2 = "'sha256-Ee5FkoOF2//BZT9DucB5TO3mIbCEJa3kDRKDxk4qEOk='";
+        assert!(is_valid_sha256_hash_token(h1));
+        assert!(!is_valid_sha256_hash_token("'unsafe-inline'"));
+        assert!(!is_valid_sha256_hash_token(
+            "'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKeo='; evil"
+        ));
+        assert!(!is_valid_sha256_hash_token(
+            "'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKe='"
+        ));
+        assert!(!is_valid_sha256_hash_token(
+            "'sha256-OBTN3RiyCV4Bq7dFqZ5a2pAXjnCcCYeTJMO2I/LYKeo=\n'"
+        ));
+
+        let manifest = format!(r#"{{"version": 1, "hashes": ["{h1}", "{h2}", "{h1}"]}}"#);
+        let parsed = parse_csp_script_hashes(&manifest).expect("valid manifest");
+        assert_eq!(parsed, vec![h1.to_string(), h2.to_string()]);
+
+        assert!(parse_csp_script_hashes(r#"{"version": 2, "hashes": []}"#).is_none());
+        assert!(parse_csp_script_hashes(r#"{"version": 1, "hashes": []}"#).is_none());
+        assert!(
+            parse_csp_script_hashes(r#"{"version": 1, "hashes": ["'unsafe-inline'"]}"#).is_none()
+        );
+        assert!(parse_csp_script_hashes("not json").is_none());
+
+        let too_many = vec![h1; MAX_SCRIPT_HASHES + 1];
+        let oversized = serde_json::json!({ "version": 1, "hashes": too_many }).to_string();
+        assert!(parse_csp_script_hashes(&oversized).is_none());
+
+        let headers = html_security_headers_with_script_hashes(&parsed);
+        let policy = header(&headers, "content-security-policy");
+        let script = directive(policy, "script-src");
+        assert_eq!(
+            script,
+            format!("script-src 'self' {h1} {h2} https://www.googletagmanager.com")
+        );
+        assert!(!script.contains("'unsafe-inline'"));
+        assert!(!script.contains("'unsafe-eval'"));
     }
 }

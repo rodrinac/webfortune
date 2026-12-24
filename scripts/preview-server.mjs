@@ -2,6 +2,11 @@ import { createServer } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  CSP_HASH_MANIFEST_FILENAME,
+  readCspHashManifest,
+  withScriptHashes,
+} from "./csp-hashes.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -20,7 +25,7 @@ const MIME_TYPES = {
   ".ico": "image/x-icon",
 };
 
-export function readHtmlSecurityHeaders() {
+export function readHtmlSecurityHeaders(outDir) {
   const text = readFileSync(
     resolve(root, "worker/html-security-headers.txt"),
     "utf8",
@@ -38,6 +43,16 @@ export function readHtmlSecurityHeaders() {
     if (!name || !value) throw new Error(`Invalid security header: ${trimmed}`);
     headers[name] = value;
   }
+  if (outDir && headers["content-security-policy"]) {
+    const manifestPath = join(resolve(outDir), CSP_HASH_MANIFEST_FILENAME);
+    if (existsSync(manifestPath)) {
+      const hashes = readCspHashManifest(resolve(outDir));
+      headers["content-security-policy"] = withScriptHashes(
+        headers["content-security-policy"],
+        hashes,
+      );
+    }
+  }
   return headers;
 }
 
@@ -47,7 +62,7 @@ export async function startPreviewServer({
   port = 5173,
 } = {}) {
   const baseDir = resolve(outDir);
-  const securityHeaders = readHtmlSecurityHeaders();
+  const securityHeaders = readHtmlSecurityHeaders(baseDir);
 
   const server = createServer((req, res) => {
     const method = req.method || "GET";

@@ -14,6 +14,9 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_API_URL: apiUrl,
     NEXT_PUBLIC_GA_MEASUREMENT_ID: gaMeasurementId,
   },
+  experimental: {
+    globalNotFound: true,
+  },
 };
 
 export default nextConfig;

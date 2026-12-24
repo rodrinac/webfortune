@@ -73,6 +73,61 @@ async function mockAnimatedApi(page) {
   });
 }
 
+const SHA256_HASH_RE = /'sha256-[A-Za-z0-9+/]{43}='/;
+
+async function captureCspViolations(page) {
+  await page.addInitScript(() => {
+    window.__cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      window.__cspViolations.push({
+        directive: event.effectiveDirective,
+        blockedURI: event.blockedURI,
+        sourceFile: event.sourceFile,
+        lineNumber: event.lineNumber,
+      });
+    });
+  });
+}
+
+async function mockStudioApi(page) {
+  await page.route("**/api/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname.replace(/^\/api/, "");
+    if (path === "/locales") return route.fulfill({ json: [{ id: "en", name: "English" }] });
+    if (path === "/categories") return route.fulfill({ json: ["murphy"] });
+    if (path === "/cows") return route.fulfill({ json: ["default"] });
+    if (path.startsWith("/cows/")) {
+      return route.fulfill({ contentType: "text/plain", body: "  (oo)\n" });
+    }
+    if (path === "/" || path === "") {
+      return route.fulfill({
+        contentType: "text/plain",
+        headers: { "x-fortune-id": "csp-studio-1" },
+        body: "Studio CSP check fortune.",
+      });
+    }
+    if (path === "/studio/drafts" && req.method() === "GET") {
+      return route.fulfill({ json: { drafts: [] } });
+    }
+    if (path === "/studio/beats" && req.method() === "POST") {
+      return route.fulfill({
+        json: {
+          beats: [
+            "Beat 1",
+            "Beat 2",
+            "Beat 3",
+            "Beat 4",
+          ],
+          alt: "Test cow scene.",
+          shakeBeat: 3,
+        },
+      });
+    }
+    return route.fulfill({ status: 404, body: "Not found" });
+  });
+}
+
 test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses framing", async ({
   page,
 }) => {
@@ -85,7 +140,9 @@ test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses
   expect(headers["content-security-policy-report-only"]).toBeUndefined();
   const scriptSrc = directive(policy, "script-src");
   expect(scriptSrc).toContain("'self'");
-  expect(scriptSrc).toContain("'unsafe-inline'");
+  expect(scriptSrc).toContain("https://www.googletagmanager.com");
+  expect(scriptSrc).toMatch(SHA256_HASH_RE);
+  expect(scriptSrc).not.toContain("'unsafe-inline'");
   expect(scriptSrc).not.toContain("'unsafe-eval'");
   const styleSrc = directive(policy, "style-src");
   expect(styleSrc).toBe("style-src 'self'");
@@ -102,6 +159,40 @@ test("main page CSP is enforced, drops Google Fonts and unsafe-eval, and refuses
   expect(hsts.toLowerCase()).toContain("includesubdomains");
   expect(headers["cross-origin-opener-policy"]).toBe("same-origin");
   expect(headers["cross-origin-resource-policy"]).toBe("same-origin");
+});
+
+test("all exported routes hydrate with zero CSP violations without unsafe-inline", async ({
+  page,
+}) => {
+  await captureCspViolations(page);
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await mockStudioApi(page);
+  await mockAnimatedApi(page);
+
+  for (const route of [
+    { path: "/", expectedStatus: 200, check: () => expect(page.locator("#scene-caption")).toHaveText("Self-hosted fonts keep the pasture quiet.") },
+    { path: "/animated/", expectedStatus: 200, check: () => expect(page.locator("#scene-caption")).toHaveText("Self-hosted fonts keep the pasture quiet.") },
+    { path: "/studio/", expectedStatus: 200, check: () => expect(page.locator("#studio-fortune-id")).toHaveText("csp-studio-1") },
+    { path: "/404.html", expectedStatus: 200, check: () => expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible() },
+  ]) {
+    const response = await page.goto(route.path);
+    expect(response, route.path).toBeTruthy();
+    expect(response.status(), route.path).toBe(route.expectedStatus);
+    const scriptSrc = directive(
+      response.headers()["content-security-policy"] || "",
+      "script-src",
+    );
+    expect(scriptSrc, route.path).not.toContain("'unsafe-inline'");
+    expect(scriptSrc, route.path).not.toContain("'unsafe-eval'");
+    expect(scriptSrc, route.path).toMatch(SHA256_HASH_RE);
+    await route.check();
+    const violations = await page.evaluate(() => window.__cspViolations);
+    expect(violations, `CSP violations on ${route.path}`).toEqual([]);
+  }
+
+  expect(pageErrors).toEqual([]);
 });
 
 test("production build self-hosts fonts with no Google Fonts requests and passes image download under strict CSP", async ({
@@ -205,6 +296,7 @@ test("consent banner and image download run under production CSP without violati
 }) => {
   const url = `${gaServer.url}/?locale=en`;
 
+    await captureCspViolations(page);
     await mockAnimatedApi(page);
     await page.route("https://www.googletagmanager.com/**", (route) =>
       route.fulfill({
@@ -217,6 +309,9 @@ test("consent banner and image download run under production CSP without violati
     const response = await page.goto(url);
     expect(response).toBeTruthy();
     const policy = response.headers()["content-security-policy"] || "";
+    const scriptSrc = directive(policy, "script-src");
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
+    expect(scriptSrc).toMatch(SHA256_HASH_RE);
     expect(directive(policy, "style-src")).toBe("style-src 'self'");
     expect(directive(policy, "font-src")).toBe("font-src 'self'");
 
@@ -237,4 +332,5 @@ test("consent banner and image download run under production CSP without violati
     await page.locator("#download-still").click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("webfortune-csp-test-1-default.png");
+    expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
 });

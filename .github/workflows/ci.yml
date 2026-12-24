@@ -45,8 +45,13 @@ jobs:
               - 'package-lock.json'
               - 'vite.config.*'
               - 'playwright.config.*'
+              - 'scripts/build-web.mjs'
               - 'scripts/check-config.mjs'
+              - 'scripts/check-csp-hashes.mjs'
               - 'scripts/check-pinned-actions.mjs'
+              - 'scripts/csp-hashes.mjs'
+              - 'scripts/preview-server.mjs'
+              - 'worker/html-security-headers.txt'
               - '.github/workflows/**'
             worker:
               - 'worker/**'
@@ -159,6 +164,9 @@ jobs:
         run: npm run build
         env:
           VITE_API_URL: https://api.webfortune.app
+
+      - if: needs.changes.outputs.web == 'true'
+        run: npm run check:csp
 
       - if: needs.changes.outputs.web == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

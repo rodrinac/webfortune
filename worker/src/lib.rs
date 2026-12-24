@@ -34,12 +34,14 @@ mod runtime {
     use crate::{card, preview, security};
 
     const BEATS_CACHE_MAX_ENTRIES: usize = 64;
+    const PAGE_SCRIPT_HASHES_MAX_ENTRIES: usize = 32;
 
     // Assets are immutable per deployment, so each isolate parses them once.
     thread_local! {
         static MANIFEST: RefCell<Option<Rc<Manifest>>> = const { RefCell::new(None) };
         static DATABASES: RefCell<HashMap<String, Rc<Vec<String>>>> = RefCell::new(HashMap::new());
         static BEATS_CACHE: RefCell<HashMap<String, BeatSheetResult>> = RefCell::new(HashMap::new());
+        static PAGE_SCRIPT_HASHES: RefCell<HashMap<String, Rc<Vec<String>>>> = RefCell::new(HashMap::new());
     }
 
     async fn asset(assets: &Fetcher, path: &str) -> Option<String> {
@@ -1749,7 +1751,7 @@ mod runtime {
             // headers; other assets do not.
             let upstream = origin_request(&request, None)?;
             let mut response = Fetch::Request(upstream).send().await?;
-            apply_html_security_headers(&mut response, is_studio_path)?;
+            apply_html_security_headers(&mut response, is_studio_path, None).await?;
             return Ok(response);
         };
 
@@ -1759,22 +1761,29 @@ mod runtime {
         let mut origin = Fetch::Request(upstream).send().await?;
         let content_type = origin.headers().get("content-type")?.unwrap_or_default();
         if origin.status_code() != 200 || !security::is_html_content_type(&content_type) {
-            apply_html_security_headers(&mut origin, is_studio_path)?;
+            apply_html_security_headers(&mut origin, is_studio_path, None).await?;
             return maybe_head(origin, plan.omit_body);
         }
+        let origin_etag = origin
+            .headers()
+            .get("etag")?
+            .filter(|value| !value.is_empty());
         let html = origin.text().await?;
         let assets = env.assets("ASSETS")?;
         let Some(manifest) = manifest(&assets).await else {
-            return html_response(html, plan.omit_body, is_studio_path);
+            return html_response(html, plan.omit_body, is_studio_path, origin_etag.as_deref())
+                .await;
         };
         let Some(target) = api::share_target(&manifest, query.as_deref()) else {
-            return html_response(html, plan.omit_body, is_studio_path);
+            return html_response(html, plan.omit_body, is_studio_path, origin_etag.as_deref())
+                .await;
         };
         let Some(fortune) = database(&assets, &target.locale, &target.database)
             .await
             .and_then(|fortunes| fortunes.get(target.index).cloned())
         else {
-            return html_response(html, plan.omit_body, is_studio_path);
+            return html_response(html, plan.omit_body, is_studio_path, origin_etag.as_deref())
+                .await;
         };
         let meta = preview::share_meta(
             &fortune,
@@ -1791,7 +1800,7 @@ mod runtime {
         response
             .headers_mut()
             .set("x-webfortune-preview", "fortune")?;
-        apply_html_security_headers(&mut response, is_studio_path)?;
+        apply_html_security_headers(&mut response, is_studio_path, origin_etag.as_deref()).await?;
         // Range is ignored: the rewritten document is the full 200 representation.
         maybe_head(response, plan.omit_body)
     }
@@ -1816,13 +1825,66 @@ mod runtime {
         Ok(edge.into())
     }
 
-    fn html_response(html: String, omit_body: bool, noindex: bool) -> Result<Response> {
+    async fn html_response(
+        html: String,
+        omit_body: bool,
+        noindex: bool,
+        etag_override: Option<&str>,
+    ) -> Result<Response> {
         let mut response = Response::from_html(html)?;
         response
             .headers_mut()
             .set("cache-control", "private, no-store")?;
-        apply_html_security_headers(&mut response, noindex)?;
+        apply_html_security_headers(&mut response, noindex, etag_override).await?;
         maybe_head(response, omit_body)
+    }
+
+    /// Loads build-time inline script hashes from the Pages origin and caches
+    /// them in isolate memory keyed by the HTML response's ETag. Fails closed
+    /// with an empty list (never `'unsafe-inline'`) when the manifest is
+    /// missing or invalid.
+    async fn pages_script_hashes(etag: Option<&str>) -> Rc<Vec<String>> {
+        if let Some(tag) = etag {
+            if let Some(cached) = PAGE_SCRIPT_HASHES.with_borrow(|cache| cache.get(tag).cloned()) {
+                return cached;
+            }
+        }
+        let manifest_url = format!(
+            "{}{}",
+            preview::SITE_ORIGIN,
+            security::CSP_SCRIPT_HASHES_PATH
+        );
+        let init = web_sys::RequestInit::new();
+        init.set_method("GET");
+        let Ok(edge) = web_sys::Request::new_with_str_and_init(&manifest_url, &init) else {
+            return Rc::new(Vec::new());
+        };
+        if edge.headers().set("accept", "application/json").is_err() {
+            return Rc::new(Vec::new());
+        }
+        let upstream: Request = edge.into();
+        let Ok(mut manifest_response) = Fetch::Request(upstream).send().await else {
+            return Rc::new(Vec::new());
+        };
+        if manifest_response.status_code() != 200 {
+            return Rc::new(Vec::new());
+        }
+        let Ok(text) = manifest_response.text().await else {
+            return Rc::new(Vec::new());
+        };
+        let Some(parsed) = security::parse_csp_script_hashes(&text) else {
+            return Rc::new(Vec::new());
+        };
+        let hashes = Rc::new(parsed);
+        if let Some(tag) = etag {
+            PAGE_SCRIPT_HASHES.with_borrow_mut(|cache| {
+                if cache.len() >= PAGE_SCRIPT_HASHES_MAX_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(tag.to_string(), hashes.clone());
+            });
+        }
+        hashes
     }
 
     /// Adds the Pages security headers when the response is HTML.
@@ -1831,13 +1893,29 @@ mod runtime {
     /// immutable. Copying into a new header list makes the additions possible
     /// and leaves every origin header, including cache-control, in place.
     /// Non-HTML responses are returned untouched.
-    fn apply_html_security_headers(response: &mut Response, noindex: bool) -> Result<()> {
+    async fn apply_html_security_headers(
+        response: &mut Response,
+        noindex: bool,
+        etag_override: Option<&str>,
+    ) -> Result<()> {
         let content_type = response.headers().get("content-type")?.unwrap_or_default();
         if !security::is_html_content_type(&content_type) {
             return Ok(());
         }
+        let hashes = if (300..400).contains(&response.status_code()) {
+            Rc::new(Vec::new())
+        } else {
+            let etag = match etag_override {
+                Some(tag) if !tag.is_empty() => Some(tag.to_string()),
+                _ => response
+                    .headers()
+                    .get("etag")?
+                    .filter(|value| !value.is_empty()),
+            };
+            pages_script_hashes(etag.as_deref()).await
+        };
         let headers = response.headers().clone();
-        for (name, value) in security::html_security_headers() {
+        for (name, value) in security::html_security_headers_with_script_hashes(&hashes) {
             headers.set(&name, &value)?;
         }
         if noindex {
