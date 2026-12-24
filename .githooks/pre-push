@@ -83,7 +83,12 @@ if [[ "$need_react_doctor" -eq 1 ]]; then
   else
     react_doctor_args+=(--scope full)
   fi
-  npx --yes react-doctor "${react_doctor_args[@]}"
+  react_doctor_bin="$root/node_modules/.bin/react-doctor"
+  if [[ ! -x "$react_doctor_bin" ]]; then
+    echo "pre-push: $react_doctor_bin is missing; run 'npm ci' to install pinned devDependencies." >&2
+    exit 1
+  fi
+  "$react_doctor_bin" "${react_doctor_args[@]}"
 fi
 
 if [[ "$need_worker" -eq 1 ]]; then

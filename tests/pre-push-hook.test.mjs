@@ -35,7 +35,11 @@ function git(cwd, args) {
   return result.stdout.trim();
 }
 
-function createFixture({ branch = "main", npxExitCode = 0 } = {}) {
+function createFixture({
+  branch = "main",
+  reactDoctorExitCode = 0,
+  installReactDoctor = true,
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "webfortune-pre-push-"));
   const repoDir = join(dir, "repo");
   const binDir = join(dir, "bin");
@@ -46,8 +50,8 @@ function createFixture({ branch = "main", npxExitCode = 0 } = {}) {
   copyFileSync(hookSource, join(repoDir, ".githooks", "pre-push"));
   chmodSync(join(repoDir, ".githooks", "pre-push"), 0o755);
 
-  const writeStub = (name, exitCode = 0) => {
-    const stubPath = join(binDir, name);
+  const writeStub = (stubDir, name, exitCode = 0) => {
+    const stubPath = join(stubDir, name);
     writeFileSync(
       stubPath,
       `#!/usr/bin/env bash\nprintf '%s' "${name}" >> "$CALL_LOG"\nfor arg in "$@"; do printf ' %s' "$arg" >> "$CALL_LOG"; done\nprintf '\\n' >> "$CALL_LOG"\nexit ${exitCode}\n`,
@@ -55,8 +59,15 @@ function createFixture({ branch = "main", npxExitCode = 0 } = {}) {
     chmodSync(stubPath, 0o755);
   };
 
-  writeStub("npm", 0);
-  writeStub("npx", npxExitCode);
+  writeStub(binDir, "npm", 0);
+  // Fail loudly if the hook ever attempts to invoke npx instead of the local binary.
+  writeStub(binDir, "npx", 99);
+
+  if (installReactDoctor) {
+    const localBinDir = join(repoDir, "node_modules", ".bin");
+    mkdirSync(localBinDir, { recursive: true });
+    writeStub(localBinDir, "react-doctor", reactDoctorExitCode);
+  }
 
   git(repoDir, ["init", "-b", branch]);
   git(repoDir, ["config", "user.name", "Test User"]);
@@ -100,7 +111,7 @@ test("runs diff-scoped react-doctor blocking on errors when web files change", (
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.deepEqual(result.calls, [
       "npm test",
-      "npx --yes react-doctor . --blocking error --no-telemetry --no-supply-chain --verbose --yes --scope changed --base main --include-untracked",
+      "react-doctor . --blocking error --no-telemetry --no-supply-chain --verbose --yes --scope changed --base main --include-untracked",
     ]);
   } finally {
     fixture.cleanup();
@@ -108,7 +119,7 @@ test("runs diff-scoped react-doctor blocking on errors when web files change", (
 });
 
 test("blocks push when react-doctor exits non-zero", () => {
-  const fixture = createFixture({ npxExitCode: 1 });
+  const fixture = createFixture({ reactDoctorExitCode: 1 });
   try {
     mkdirSync(join(fixture.repoDir, "web"), { recursive: true });
     writeFileSync(join(fixture.repoDir, "web", "App.tsx"), "export const App = () => null;\n");
@@ -116,10 +127,43 @@ test("blocks push when react-doctor exits non-zero", () => {
     const result = fixture.runHook();
     assert.equal(result.status, 1);
     assert.equal(result.calls.length, 2);
-    assert.match(result.calls[1], /^npx --yes react-doctor /);
+    assert.match(result.calls[1], /^react-doctor /);
   } finally {
     fixture.cleanup();
   }
+});
+
+test("fails closed with npm ci guidance when local react-doctor binary is missing", () => {
+  const fixture = createFixture({ installReactDoctor: false });
+  try {
+    mkdirSync(join(fixture.repoDir, "web"), { recursive: true });
+    writeFileSync(join(fixture.repoDir, "web", "App.tsx"), "export const App = () => null;\n");
+
+    const result = fixture.runHook();
+    assert.equal(result.status, 1);
+    assert.deepEqual(result.calls, ["npm test"]);
+    assert.match(result.stderr, /react-doctor/);
+    assert.match(result.stderr, /npm ci/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("pins react-doctor exactly in package.json and locks its integrity in package-lock.json", () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  const spec = pkg.devDependencies?.["react-doctor"];
+  assert.equal(typeof spec, "string", "react-doctor must be in devDependencies");
+  assert.match(
+    spec,
+    /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
+    `expected exact react-doctor version pin, got ${spec}`,
+  );
+
+  const lock = JSON.parse(readFileSync(join(repoRoot, "package-lock.json"), "utf8"));
+  const entry = lock.packages?.["node_modules/react-doctor"];
+  assert.ok(entry, "node_modules/react-doctor must be locked in package-lock.json");
+  assert.equal(entry.version, spec);
+  assert.match(entry.integrity || "", /^sha512-/);
 });
 
 test("skips react-doctor when only tests change", () => {
@@ -146,7 +190,7 @@ test("falls back to full scope when no base branch exists", () => {
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.deepEqual(result.calls, [
       "npm test",
-      "npx --yes react-doctor . --blocking error --no-telemetry --no-supply-chain --verbose --yes --scope full",
+      "react-doctor . --blocking error --no-telemetry --no-supply-chain --verbose --yes --scope full",
     ]);
   } finally {
     fixture.cleanup();

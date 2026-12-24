@@ -3,6 +3,11 @@ import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { googleTagBootstrap, measurementId } from "../web/analytics.js";
+import {
+  verifyHtmlScriptHashes,
+  writeCspHashManifest,
+} from "./csp-hashes.mjs";
+import { readHtmlSecurityHeaders } from "./preview-server.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const webDir = resolve(root, "web");
@@ -78,6 +83,14 @@ try {
   if (bootstrap) {
     writeFileSync(resolve(outDir, "gtag-bootstrap.js"), bootstrap, "utf8");
   }
+
+  const { hashes } = writeCspHashManifest(outDir);
+  const baseHeaders = readHtmlSecurityHeaders();
+  verifyHtmlScriptHashes({
+    outDir,
+    basePolicy: baseHeaders["content-security-policy"],
+    hashes,
+  });
 } finally {
   rmSync(lockDir, { recursive: true, force: true });
 }
