@@ -346,6 +346,86 @@ test("default home / clear filters resets character and topic filters", async ({
   await expect(clear).toBeHidden();
 });
 
+test("default home / S shortcut jumps to a random other scene like Surprise me", async ({ page }) => {
+  const scene = (date, fortuneId, category, cow) => ({
+    date,
+    locale: "en",
+    fortuneId,
+    category,
+    cow,
+    think: false,
+    styleVersion: "v1",
+    assetPrefix: `scenes/v1/en/${date}`,
+    alt: `${cow} scene.`,
+  });
+  const scenes = [
+    scene("2026-12-01", "murphy-1", "murphy", "kangaroo"),
+    scene("2026-11-30", "computer-1", "computer", "duck"),
+    scene("2026-11-29", "murphy-4", "murphy", "fox"),
+  ];
+  const manifests = Object.fromEntries(
+    scenes.map((s) => [
+      `en/${s.date}`,
+      { ...s, version: 1, fortune: `Fortune for ${s.date}.`, frames: [] },
+    ]),
+  );
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.goto("/?locale=en");
+
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+  await expect(page.locator("#surprise-btn")).toBeVisible();
+  await expect(page.locator("#animated-shortcuts")).toContainText("S Surprise me");
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+
+  // Modified key presses are ignored.
+  await page.keyboard.press("Control+s").catch(() => {});
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+
+  // Typing into a form control does not trigger the shortcut.
+  await page.locator("#cow-filter").focus();
+  await page.keyboard.press("s");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+
+  // Open locale menu ignores the shortcut.
+  await page.locator("header #locale").click();
+  await expect(page.locator("#locale-menu")).toBeVisible();
+  await page.keyboard.press("s");
+  await expect(page.locator("#meta-date")).toHaveText("2026-12-01");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#locale-menu")).toBeHidden();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+
+  // S (lowercase and uppercase) always lands on a different scene, and keeps doing so.
+  for (let i = 0; i < 3; i += 1) {
+    const before = await page.locator("#meta-date").textContent();
+    const key = i === 1 ? "S" : "s";
+    await page.keyboard.press(key);
+    await expect(page.locator("#meta-date")).not.toHaveText(before || "");
+    const after = await page.locator("#meta-date").textContent();
+    expect(["2026-12-01", "2026-11-30", "2026-11-29"]).toContain(after);
+    expect(new URL(page.url()).searchParams.get("date")).toBe(after);
+  }
+
+  // With only one matching scene, there is nothing to surprise with.
+  await page.locator("#cow-filter").selectOption("duck");
+  await expect(page.locator("#meta-date")).toHaveText("2026-11-30");
+  await expect(page.locator("#animated-shortcuts")).not.toContainText("Surprise me");
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("s");
+  await expect(page.locator("#meta-date")).toHaveText("2026-11-30");
+});
+
 test("default home / respects prefers-reduced-motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const scenes = [
