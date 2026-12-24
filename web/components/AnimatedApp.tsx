@@ -885,6 +885,21 @@ export default function AnimatedApp() {
     });
   }, []);
 
+  const surpriseAvailable =
+    selection.filters.showSurprise && selection.matchingScenes.length >= 2;
+  const activeDate = activeEntry?.date;
+  const handleSurprise = useCallback(() => {
+    if (!surpriseAvailable) return;
+    const pool = selection.matchingScenes.filter((s) => s.date !== activeDate);
+    const pick = pool[Math.floor(Math.random() * pool.length)] || selection.matchingScenes[0];
+    setFilterState((prev) => ({
+      ...prev,
+      date: pick.date,
+      fortune: "",
+      reason: "archive",
+    }));
+  }, [activeDate, selection.matchingScenes, surpriseAvailable]);
+
   const handlePlaybackRate = useCallback((event: ChangeEvent<HTMLSelectElement>) => {
     const rate = clampPlaybackRate(event.target.value);
     setPlaybackRate(rate);
@@ -958,6 +973,12 @@ export default function AnimatedApp() {
         void handleCopyLink();
         return;
       }
+      if (event.key === "s" || event.key === "S") {
+        if (!surpriseAvailable) return;
+        event.preventDefault();
+        handleSurprise();
+        return;
+      }
       if (event.key === "ArrowLeft" && selection.prevScene) {
         event.preventDefault();
         const prevDate = selection.prevScene.date;
@@ -988,6 +1009,7 @@ export default function AnimatedApp() {
     handleJumpBeat,
     handleCopyLink,
     handleReplay,
+    handleSurprise,
     handleToggleFullscreen,
     handleToggleLoop,
     handleTogglePlay,
@@ -997,6 +1019,7 @@ export default function AnimatedApp() {
     selection.nextScene,
     selection.prevScene,
     selection.scene,
+    surpriseAvailable,
   ]);
 
   const { filters } = selection;
@@ -1304,18 +1327,7 @@ export default function AnimatedApp() {
             type="button"
             id="surprise-btn"
             hidden={!filters.showSurprise}
-            onClick={() => {
-              if (selection.matchingScenes.length < 2) return;
-              const pool = selection.matchingScenes.filter((s) => s.date !== activeEntry?.date);
-              const pick =
-                pool[Math.floor(Math.random() * pool.length)] || selection.matchingScenes[0];
-              setFilterState((prev) => ({
-                ...prev,
-                date: pick.date,
-                fortune: "",
-                reason: "archive",
-              }));
-            }}
+            onClick={handleSurprise}
           >
             <Shuffle aria-hidden="true" />
             <span id="surprise-label">{copy.surprise}</span>
@@ -1633,6 +1645,12 @@ export default function AnimatedApp() {
                   <kbd data-slot="kbd">→</kbd> {copy.date}
                   {" · "}
                   <kbd data-slot="kbd">T</kbd> {copy.latest}
+                </>
+              ) : null}
+              {surpriseAvailable ? (
+                <>
+                  {" · "}
+                  <kbd data-slot="kbd">S</kbd> {copy.surprise}
                 </>
               ) : null}
               {fullscreenSupported ? (
