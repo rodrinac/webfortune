@@ -522,6 +522,151 @@ test("default home / copies the scene permalink link", async ({ page }) => {
   );
 });
 
+test("default home / preserves active character and topic filters in copied and shared links", async ({
+  page,
+}) => {
+  const scene = (date, fortuneId, category, cow, alt) => ({
+    date,
+    locale: "en",
+    fortuneId,
+    category,
+    cow,
+    think: false,
+    styleVersion: "v1",
+    assetPrefix: `scenes/v1/en/${date}`,
+    alt,
+  });
+  const scenes = [
+    scene("2026-12-01", "murphy-1", "murphy", "kangaroo", "Kangaroo with a map."),
+    scene("2026-11-30", "computer-1", "computer", "duck", "Duck debugging a server rack."),
+    scene("2026-11-29", "murphy-4", "murphy", "fox", "Fox ponders a falling toast."),
+  ];
+  const fortunes = ["Latest fortune.", "No backup, no pity.", "Toast lands butter side down."];
+  const manifests = Object.fromEntries(
+    scenes.map((s, i) => [
+      `en/${s.date}`,
+      { ...s, version: 1, fortune: fortunes[i], frames: [] },
+    ]),
+  );
+
+  await mockAnimatedScenes(page, scenes, manifests);
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, "share", { configurable: true, value: undefined });
+    const clipboard = {
+      writeText: (text) => {
+        window.__copied.push(text);
+        return Promise.resolve();
+      },
+    };
+    try {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    } catch {
+      // ignore
+    }
+  });
+
+  await page.goto("/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  const origin = new URL(page.url()).origin;
+  const copyLink = page.locator("#copy-link");
+  await expect(copyLink).toBeEnabled();
+
+  // Without active filters, the copied link contains locale and date only.
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(1);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-12-01`,
+  );
+  const unfilteredUrl = new URL(await page.evaluate(() => window.__copied.at(-1)));
+  expect(unfilteredUrl.searchParams.has("cow")).toBe(false);
+  expect(unfilteredUrl.searchParams.has("category")).toBe(false);
+
+  // With a character filter active, Copy link and the C shortcut include cow.
+  await page.locator("#cow-filter").selectOption("duck");
+  await expect(page.locator("#scene-caption")).toHaveText("No backup, no pity.");
+  await expect(page).toHaveURL(/\/\?locale=en&date=2026-11-30&cow=duck$/);
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(2);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-11-30&cow=duck`,
+  );
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("c");
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(3);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-11-30&cow=duck`,
+  );
+
+  // With both character and topic filters active, Copy link, C, and Share scene include both.
+  await page.locator("#category-filter").selectOption("computer");
+  await expect(page).toHaveURL(/\/\?locale=en&date=2026-11-30&cow=duck&category=computer$/);
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(4);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-11-30&cow=duck&category=computer`,
+  );
+
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press("c");
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(5);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-11-30&cow=duck&category=computer`,
+  );
+
+  await page.locator("#share-scene").click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(6);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-11-30&cow=duck&category=computer`,
+  );
+
+  // With only a topic filter active, only category is included.
+  await page.locator("#cow-filter").selectOption("");
+  await page.locator("#category-filter").selectOption("murphy");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  await expect(page).toHaveURL(/\/\?locale=en&date=2026-12-01&category=murphy$/);
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(7);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-12-01&category=murphy`,
+  );
+
+  // Clearing filters returns to locale and date only.
+  await page.locator("#clear-filters-btn").click();
+  await expect(page.locator("#clear-filters-btn")).toBeHidden();
+  await expect(page).toHaveURL(/\/\?locale=en&date=2026-12-01$/);
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(8);
+  expect(await page.evaluate(() => window.__copied.at(-1))).toBe(
+    `${origin}/?locale=en&date=2026-12-01`,
+  );
+
+  // An unknown filter value ignored by scene selection is omitted from the copied link.
+  await page.goto("/?locale=en&cow=unknown&category=murphy");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  await expect(copyLink).toBeEnabled();
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(1);
+  expect(await page.evaluate(() => window.__copied[0])).toBe(
+    `${origin}/?locale=en&date=2026-12-01&category=murphy`,
+  );
+
+  // Incompatible filter combinations that fall back to all scenes omit both filters.
+  await page.goto("/?locale=en&cow=duck&category=murphy");
+  await expect(page.locator("#scene-caption")).toHaveText("Latest fortune.");
+  await expect(copyLink).toBeEnabled();
+  await copyLink.click();
+  await expect.poll(() => page.evaluate(() => window.__copied.length)).toBe(1);
+  expect(await page.evaluate(() => window.__copied[0])).toBe(
+    `${origin}/?locale=en&date=2026-12-01`,
+  );
+});
+
 test("default home / copies the still image to the clipboard, reports errors, and localizes the label", async ({
   page,
 }) => {
