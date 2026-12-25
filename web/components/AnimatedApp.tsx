@@ -691,6 +691,8 @@ export default function AnimatedApp() {
     const query = buildAnimatedQuery({
       locale: filterState.locale,
       date: activeEntry?.date || "",
+      cow: selection.appliedFilters.cow,
+      category: selection.appliedFilters.category,
     });
     return `${window.location.origin}/${query}`;
   };

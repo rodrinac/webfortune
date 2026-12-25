@@ -30,6 +30,11 @@ export interface GrowingFilters {
   showSurprise: boolean;
 }
 
+export interface AppliedFilters {
+  cow: string;
+  category: string;
+}
+
 export interface SceneSelection {
   scene: SceneIndexEntry | null;
   filters: GrowingFilters;
@@ -37,6 +42,7 @@ export interface SceneSelection {
   prevScene: SceneIndexEntry | null;
   nextScene: SceneIndexEntry | null;
   legacyFallback: boolean;
+  appliedFilters: AppliedFilters;
 }
 
 export interface PlayerState {

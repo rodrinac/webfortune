@@ -346,6 +346,7 @@ export function selectActiveScene(
       prevScene: null,
       nextScene: null,
       legacyFallback: Boolean(fortune),
+      appliedFilters: { cow: "", category: "" },
     };
   }
 
@@ -365,6 +366,7 @@ export function selectActiveScene(
         prevScene: idx >= 0 && idx + 1 < exactLocaleScenes.length ? exactLocaleScenes[idx + 1] : null,
         nextScene: idx > 0 ? exactLocaleScenes[idx - 1] : null,
         legacyFallback: false,
+        appliedFilters: { cow: "", category: "" },
       };
     }
     legacyFallback = true;
@@ -377,8 +379,12 @@ export function selectActiveScene(
       (!validCow || s.cow === validCow) &&
       (!validCategory || s.category === validCategory),
   );
+  let appliedCow = validCow;
+  let appliedCategory = validCategory;
   if (matching.length === 0) {
     matching = localeScenes;
+    appliedCow = "";
+    appliedCategory = "";
   }
 
   let scene = null;
@@ -397,6 +403,7 @@ export function selectActiveScene(
     prevScene: idx >= 0 && idx + 1 < matching.length ? matching[idx + 1] : null,
     nextScene: idx > 0 ? matching[idx - 1] : null,
     legacyFallback,
+    appliedFilters: { cow: appliedCow, category: appliedCategory },
   };
 }
 

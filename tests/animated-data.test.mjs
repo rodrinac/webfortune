@@ -234,6 +234,81 @@ test("selectActiveScene handles daily selection, filters, and legacy ?fortune= f
   assert.equal(legacyMiss.legacyFallback, true);
 });
 
+test("selectActiveScene reports appliedFilters only when filters actually apply", () => {
+  const scenes = [
+    {
+      date: "2026-12-01",
+      locale: "de",
+      fortuneId: "murphy-38",
+      category: "murphy",
+      cow: "kangaroo",
+    },
+    {
+      date: "2026-11-30",
+      locale: "de",
+      fortuneId: "computer-4",
+      category: "computer",
+      cow: "duck",
+    },
+    {
+      date: "2026-11-29",
+      locale: "de",
+      fortuneId: "murphy-4",
+      category: "murphy",
+      cow: "fox",
+    },
+  ];
+
+  assert.deepEqual(
+    selectActiveScene(scenes, { locale: "de" }, "2026-12-01").appliedFilters,
+    { cow: "", category: "" },
+  );
+  assert.deepEqual(
+    selectActiveScene(scenes, { locale: "de", cow: "duck" }, "2026-12-01").appliedFilters,
+    { cow: "duck", category: "" },
+  );
+  assert.deepEqual(
+    selectActiveScene(scenes, { locale: "de", category: "murphy" }, "2026-12-01").appliedFilters,
+    { cow: "", category: "murphy" },
+  );
+  assert.deepEqual(
+    selectActiveScene(
+      scenes,
+      { locale: "de", cow: "fox", category: "murphy" },
+      "2026-12-01",
+    ).appliedFilters,
+    { cow: "fox", category: "murphy" },
+  );
+  assert.deepEqual(
+    selectActiveScene(
+      scenes,
+      { locale: "de", cow: "dragon", category: "murphy" },
+      "2026-12-01",
+    ).appliedFilters,
+    { cow: "", category: "murphy" },
+  );
+  assert.deepEqual(
+    selectActiveScene(
+      scenes,
+      { locale: "de", cow: "duck", category: "murphy" },
+      "2026-12-01",
+    ).appliedFilters,
+    { cow: "", category: "" },
+  );
+  assert.deepEqual(
+    selectActiveScene(
+      scenes,
+      { locale: "de", fortune: "computer-4", cow: "kangaroo" },
+      "2026-12-01",
+    ).appliedFilters,
+    { cow: "", category: "" },
+  );
+  assert.deepEqual(
+    selectActiveScene([], { locale: "de", cow: "duck" }, "2026-12-01").appliedFilters,
+    { cow: "", category: "" },
+  );
+});
+
 test("animated query params round-trip cleanly and reject invalid values", () => {
   const parsed = readAnimatedParams(
     "?locale=de&date=2026-12-01&cow=kangaroo&category=murphy",
