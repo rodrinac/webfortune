@@ -134,7 +134,7 @@ test("more options stays collapsed until the expander is used", async ({
   });
   expect(outline.style).toBe("solid");
   expect(parseFloat(outline.width)).toBeGreaterThan(0);
-  expect(outline.color).toBe("rgb(249, 226, 175)");
+  expect(outline.color).toBe("rgb(198, 255, 51)");
 
   await page.keyboard.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");

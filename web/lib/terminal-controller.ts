@@ -394,6 +394,89 @@ export function mountTerminalApp(): () => void {
     $(id).textContent = text;
   }
 
+  function updateHudTelemetry() {
+    const langTag = $("hud-lang-tag");
+    if (langTag) {
+      langTag.textContent = `LANG: ${currentLocale.toUpperCase()}`;
+    }
+    const modePill = $("hud-mode-pill");
+    if (modePill) {
+      modePill.textContent = thinkOn ? "NOW THINKING //" : "NOW SAYING //";
+    }
+    const meta = $("hud-fortune-meta");
+    if (meta) {
+      if (dailyOn) {
+        meta.textContent = `DAILY · ${(category.value || "ALL").toUpperCase()}`;
+      } else if (fortuneId) {
+        const split = fortuneId.lastIndexOf("-");
+        if (split > 0) {
+          const db = fortuneId.slice(0, split).replace(/[._-]/g, " ").toUpperCase();
+          const num = fortuneId.slice(split + 1);
+          meta.textContent = `FORTUNE #${num} · ${db}`;
+        } else {
+          meta.textContent = fortuneId.toUpperCase();
+        }
+      } else {
+        meta.textContent = "WEBFORTUNE · READY";
+      }
+    }
+    const byteValue = $("hud-byte-value");
+    const byteFill = $("hud-byte-fill");
+    const bytes = fortune ? new TextEncoder().encode(fortune).length : 0;
+    if (byteValue) {
+      byteValue.textContent = bytes > 0 ? `${bytes} B` : "-- B";
+    }
+    if (byteFill) {
+      const pct =
+        bytes === 0
+          ? 12
+          : Math.min(100, Math.max(10, Math.round((bytes / 320) * 100)));
+      byteFill.style.height = `${pct}%`;
+    }
+    const mobileLang = $("hud-mobile-lang");
+    if (mobileLang) {
+      mobileLang.textContent = currentLocale.toUpperCase();
+    }
+    const mobileMeta = $("hud-mobile-meta");
+    if (mobileMeta) {
+      if (dailyOn) {
+        mobileMeta.textContent = "DAILY";
+      } else if (fortuneId) {
+        const split = fortuneId.lastIndexOf("-");
+        mobileMeta.textContent =
+          split > 0 ? `FORTUNE #${fortuneId.slice(split + 1)}` : fortuneId.toUpperCase();
+      } else {
+        mobileMeta.textContent = "READY";
+      }
+    }
+    const mobileByteValue = $("hud-mobile-byte-value");
+    const mobileByteFill = $("hud-mobile-byte-fill");
+    if (mobileByteValue) {
+      mobileByteValue.textContent = bytes > 0 ? `${bytes} B` : "-- B";
+    }
+    if (mobileByteFill) {
+      const pct =
+        bytes === 0
+          ? 12
+          : Math.min(100, Math.max(10, Math.round((bytes / 320) * 100)));
+      mobileByteFill.style.width = `${pct}%`;
+    }
+    const chipLang = $("hud-chip-lang");
+    if (chipLang) chipLang.textContent = `LANG: ${currentLocale.toUpperCase()}`;
+    const chipTopic = $("hud-chip-topic");
+    if (chipTopic) {
+      chipTopic.textContent = `TOPIC: ${(category.value || "ALL").toUpperCase()}`;
+    }
+    const chipLen = $("hud-chip-len");
+    if (chipLen) {
+      chipLen.textContent = `LEN: ${(length.value || "ANY").toUpperCase()}`;
+    }
+    const chipThink = $("hud-chip-think");
+    if (chipThink) chipThink.textContent = `THINK: ${thinkOn ? "ON" : "OFF"}`;
+    const chipDaily = $("hud-chip-daily");
+    if (chipDaily) chipDaily.textContent = `DAILY: ${dailyOn ? "ON" : "OFF"}`;
+  }
+
   function setMeta(id, content) {
     $(id).setAttribute("content", content);
   }
@@ -468,6 +551,7 @@ export function mountTerminalApp(): () => void {
     $("analytics-accept").setAttribute("aria-label", text.analyticsAllow);
     $("analytics-reject").setAttribute("aria-label", text.analyticsDecline);
     setText("encoding", text.encoding);
+    updateHudTelemetry();
   }
 
   function renderBalloon(text, width) {
@@ -523,11 +607,13 @@ export function mountTerminalApp(): () => void {
     refresh.dataset.daily = dailyOn ? "true" : "false";
     refresh.setAttribute("aria-label", refreshText);
     refresh.title = refreshText;
+    updateHudTelemetry();
   }
 
   function updateThinkText() {
     setText("think-label", strings().think);
     think.setAttribute("aria-checked", thinkOn ? "true" : "false");
+    updateHudTelemetry();
   }
 
   function fortuneRequestPath(id) {
@@ -602,6 +688,7 @@ export function mountTerminalApp(): () => void {
       $("status").textContent = dailyOn
         ? strings().statusDaily
         : strings().statusFresh;
+      updateHudTelemetry();
       renderCow();
       trackSiteEvent("fortune_shown", {
         reason: [
@@ -905,12 +992,12 @@ export function mountTerminalApp(): () => void {
     canvas.height = canvasHeight * scale;
     const context = canvas.getContext("2d");
     context.scale(scale, scale);
-    context.fillStyle = "#1e1e2e";
+    context.fillStyle = "#050507";
     context.fillRect(0, 0, canvasWidth, canvasHeight);
 
-    // Print the terminal itself, rather than placing it inside a branded card.
-    context.fillStyle = "#181825";
-    context.strokeStyle = "#665f52";
+    // Print the terminal itself in the OLED + acid-lime broadcast HUD palette.
+    context.fillStyle = "#09090d";
+    context.strokeStyle = "rgba(255, 255, 255, 0.78)";
     context.lineWidth = chromeScale;
     context.beginPath();
     context.roundRect(
@@ -933,15 +1020,15 @@ export function mountTerminalApp(): () => void {
       frameRadius,
     );
     context.clip();
-    context.fillStyle = "#1b1b2a";
+    context.fillStyle = "#0c0c12";
     context.fillRect(inset, inset, frameWidth, titleBarHeight);
-    context.strokeStyle = "#313244";
+    context.strokeStyle = "rgba(255, 255, 255, 0.2)";
     context.lineWidth = chromeScale;
     context.beginPath();
     context.moveTo(inset, inset + titleBarHeight);
     context.lineTo(frameRight, inset + titleBarHeight);
     context.stroke();
-    ["#f38ba8", "#f9e2af", "#a6e3a1"].forEach((color, index) => {
+    ["#f4f5f7", "#c6ff33", "#f4f5f7"].forEach((color, index) => {
       context.fillStyle = color;
       context.beginPath();
       context.arc(
@@ -958,20 +1045,20 @@ export function mountTerminalApp(): () => void {
     const promptX = inset + 32 * chromeScale;
     const promptY = inset + titleBarHeight + 31 * chromeScale;
     context.font = `400 ${14 * chromeScale}px 'JetBrains Mono', monospace`;
-    context.fillStyle = "#a6e3a1";
+    context.fillStyle = "#c6ff33";
     context.fillText("❯", promptX, promptY);
-    context.fillStyle = "#a6adc8";
+    context.fillStyle = "#b5b9c4";
     const screenshotCommand = commandText();
     context.fillText(screenshotCommand, promptX + 27 * chromeScale, promptY);
     const commandWidth = context.measureText(screenshotCommand).width;
-    context.fillStyle = "#f9e2af";
+    context.fillStyle = "#c6ff33";
     context.fillText(
       "▍",
       promptX + 35 * chromeScale + commandWidth,
       promptY,
     );
 
-    context.fillStyle = "#cba6f7";
+    context.fillStyle = "#f4f5f7";
     const longestLine = Math.max(...lines.map((line) => Array.from(line).length));
     const contentWidth = frameWidth - 64 * chromeScale;
     const contentTop = promptY + 34 * chromeScale;
@@ -995,7 +1082,7 @@ export function mountTerminalApp(): () => void {
     lines.forEach((line, index) =>
       context.fillText(line, cowX, startY + index * lineHeight),
     );
-    context.fillStyle = "#6c7086";
+    context.fillStyle = "#7c808b";
     context.font = `400 ${13 * chromeScale}px 'JetBrains Mono', monospace`;
     context.fillText(
       dailyOn ? strings().statusDaily : strings().statusFresh,
@@ -1008,14 +1095,14 @@ export function mountTerminalApp(): () => void {
     const domain = "webfortune.app";
     const domainWidth = context.measureText(domain).width;
     const domainX = (canvasWidth - domainWidth) / 2;
-    context.fillStyle = "#1e1e2e";
+    context.fillStyle = "#050507";
     context.fillRect(
       domainX - 9 * chromeScale,
       frameBottom - 8 * chromeScale,
       domainWidth + 18 * chromeScale,
       16 * chromeScale,
     );
-    context.fillStyle = "#a6adc8";
+    context.fillStyle = "#c6ff33";
     context.fillText(domain, domainX, frameBottom + 5 * chromeScale);
     canvas.toBlob(async (blob) => {
       if (!blob) {
@@ -1176,6 +1263,7 @@ export function mountTerminalApp(): () => void {
     updateDailyText();
     fortuneId = settings.fortune;
     $("command").textContent = commandText();
+    updateHudTelemetry();
     if (cowChanged || thinkChanged) {
       await loadCowArtwork(ticket);
       if (ticket !== navigation) return;
