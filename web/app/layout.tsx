@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import "../../style.css";
-import { measurementId } from "../../analytics.js";
+import "../style.css";
+import { measurementId } from "../analytics.js";
 
 const gaId = measurementId(process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID || "");
 
@@ -14,17 +14,17 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
         <meta
           id="meta-description"
           name="description"
-          content="One illustrated fortune a day, per language. Watch, share, and download daily animated cowsay stories."
+          content="A little wisdom from a very wise cow. Fresh fortunes, wrapped in a cozy Catppuccin terminal."
         />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="webfortune" />
         <meta id="og-url" property="og:url" content="https://webfortune.app/" />
         <meta id="og-locale" property="og:locale" content="en_US" />
-        <meta id="og-title" property="og:title" content="webfortune — daily animated fortune" />
+        <meta id="og-title" property="og:title" content="webfortune — wisdom, with a moo" />
         <meta
           id="og-description"
           property="og:description"
-          content="One illustrated fortune a day, per language. Watch, share, and download daily animated cowsay stories."
+          content="A little wisdom from a very wise cow. Fresh fortunes, wrapped in a cozy Catppuccin terminal."
         />
         <meta id="og-image" property="og:image" content="https://webfortune.app/og.png" />
         <meta
@@ -41,11 +41,11 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
           content="webfortune — a Catppuccin terminal where an ASCII cow shares a little wisdom"
         />
         <meta id="twitter-card" name="twitter:card" content="summary_large_image" />
-        <meta id="twitter-title" name="twitter:title" content="webfortune — daily animated fortune" />
+        <meta id="twitter-title" name="twitter:title" content="webfortune — wisdom, with a moo" />
         <meta
           id="twitter-description"
           name="twitter:description"
-          content="One illustrated fortune a day, per language. Watch, share, and download daily animated cowsay stories."
+          content="A little wisdom from a very wise cow. Fresh fortunes, wrapped in a cozy Catppuccin terminal."
         />
         <meta id="twitter-image" name="twitter:image" content="https://webfortune.app/og.png" />
         <meta
@@ -54,7 +54,7 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
           content="webfortune — a Catppuccin terminal where an ASCII cow shares a little wisdom"
         />
         <link rel="canonical" href="https://webfortune.app/" />
-        <title>webfortune — daily animated fortune</title>
+        <title>webfortune — wisdom, with a moo</title>
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         {gaId ? (
           <>

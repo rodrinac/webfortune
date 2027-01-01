@@ -26,8 +26,6 @@ const result = verifyHtmlScriptHashes({
   hashes,
   requiredFiles: [
     "index.html",
-    "animated/index.html",
-    "studio/index.html",
     "404.html",
   ],
 });

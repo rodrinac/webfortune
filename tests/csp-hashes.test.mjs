@@ -79,13 +79,13 @@ test("withScriptHashes injects hashes after 'self' and rejects unsafe directives
 test("writeCspHashManifest and verifyHtmlScriptHashes catch injected and stale hashes", () => {
   const dir = mkdtempSync(join(tmpdir(), "webfortune-csp-hashes-"));
   try {
-    mkdirSync(join(dir, "animated"), { recursive: true });
+    mkdirSync(join(dir, "sub"), { recursive: true });
     writeFileSync(
       join(dir, "index.html"),
       "<!doctype html><script>self.__next_f.push([0])</script>",
     );
     writeFileSync(
-      join(dir, "animated", "index.html"),
+      join(dir, "sub", "index.html"),
       "<!doctype html><script>self.__next_f.push([1])</script>",
     );
 
@@ -96,7 +96,7 @@ test("writeCspHashManifest and verifyHtmlScriptHashes catch injected and stale h
       outDir: dir,
       basePolicy: SAMPLE_BASE_POLICY,
       hashes: readCspHashManifest(dir),
-      requiredFiles: ["index.html", "animated/index.html"],
+      requiredFiles: ["index.html", "sub/index.html"],
     });
     assert.equal(verified.fileCount, 2);
     assert.equal(verified.hashCount, 2);

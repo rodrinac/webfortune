@@ -116,10 +116,6 @@ export async function startPreviewServer({
     const headers = { "content-type": contentType };
     if (ext === ".html") {
       Object.assign(headers, securityHeaders);
-      if (pathname.startsWith("/studio/")) {
-        headers["x-robots-tag"] = "noindex, nofollow";
-        headers["cache-control"] = "private, no-store";
-      }
     }
     const body = readFileSync(filePath);
     headers["content-length"] = String(body.length);

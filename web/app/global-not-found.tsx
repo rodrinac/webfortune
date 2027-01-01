@@ -15,7 +15,7 @@ export default function GlobalNotFound() {
             <p className="font-mono text-sm text-mauve mb-2">404</p>
             <h1 className="text-2xl font-bold text-copy mb-3">Page not found</h1>
             <p className="text-subtext mb-6">
-              That pasture does not exist. Head back to today&apos;s fortune.
+              That pasture does not exist. Head back to the fortune terminal.
             </p>
             <a
               href="/"
