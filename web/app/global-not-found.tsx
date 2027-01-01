@@ -11,15 +11,15 @@ export default function GlobalNotFound() {
     <html lang="en">
       <body className="m-0">
         <main className="min-h-screen flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-xl border border-surface bg-mantle p-8 text-center">
-            <p className="font-mono text-sm text-mauve mb-2">404</p>
+          <div className="max-w-md w-full rounded border border-white/40 bg-mantle p-8 text-center">
+            <p className="font-mono text-sm text-lime mb-2">404</p>
             <h1 className="text-2xl font-bold text-copy mb-3">Page not found</h1>
             <p className="text-subtext mb-6">
               That pasture does not exist. Head back to the fortune terminal.
             </p>
             <a
               href="/"
-              className="inline-flex items-center justify-center rounded-md border border-overlay bg-surface px-4 py-2 font-mono text-sm text-copy hover:border-mauve"
+              className="inline-flex items-center justify-center rounded border border-lime bg-lime px-4 py-2 font-mono text-sm font-bold text-base hover:bg-[#d8ff6b]"
             >
               Back home
             </a>
