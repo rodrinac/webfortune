@@ -490,6 +490,18 @@ export function clampPlaybackRate(rate) {
   return PLAYBACK_RATES.includes(value) ? value : 1;
 }
 
+/**
+ * Move one step through the offered preview speeds. A negative direction
+ * slows down, a positive one speeds up, and the ends of the list hold.
+ * Unknown current values are treated as normal speed first.
+ */
+export function stepPlaybackRate(rate, direction) {
+  const index = PLAYBACK_RATES.indexOf(clampPlaybackRate(rate));
+  const step = Math.sign(Number(direction) || 0);
+  const next = Math.min(PLAYBACK_RATES.length - 1, Math.max(0, index + step));
+  return PLAYBACK_RATES[next];
+}
+
 export const PLAYBACK_RATE_STORAGE_KEY = "webfortune-playback-rate";
 
 /**

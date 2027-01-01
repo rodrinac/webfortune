@@ -1013,6 +1013,81 @@ test("default home / supports timeline scrubber, beat jumps, replay, stage click
   await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
 });
 
+test("default home / < and > shortcuts step playback speed and remember it", async ({ page }) => {
+  const scene = {
+    date: "2026-12-02",
+    locale: "en",
+    fortuneId: "work-1",
+    category: "work",
+    cow: "bunny",
+    think: false,
+    styleVersion: "v1",
+    assetPrefix: "scenes/v1/en/2026-12-02",
+    alt: "Bunny holding a certificate.",
+  };
+  await mockAnimatedScenes(page, [scene], {
+    "en/2026-12-02": { ...scene, version: 1, fortune: "Always keep a backup carrot.", frames: [] },
+  });
+  await page.goto("/?locale=en");
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+
+  const speed = page.locator("#playback-speed");
+  const shortcuts = page.locator("#animated-shortcuts");
+  await expect(speed).toHaveValue("1");
+  await expect(shortcuts).toContainText("<> Playback speed");
+
+  const blur = () =>
+    page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+  await blur();
+
+  // > speeds up one step at a time and holds at the fastest rate.
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("1.5");
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("2");
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("2");
+
+  // < slows down and holds at the slowest rate.
+  await page.keyboard.press("<");
+  await page.keyboard.press("<");
+  await page.keyboard.press("<");
+  await expect(speed).toHaveValue("0.5");
+  await page.keyboard.press("<");
+  await expect(speed).toHaveValue("0.5");
+
+  // Modifier combinations are left to the browser.
+  await page.keyboard.press("Control+>");
+  await page.keyboard.press("Alt+>");
+  await page.keyboard.press("Meta+>");
+  await expect(speed).toHaveValue("0.5");
+
+  // Form controls keep their own keys.
+  await page.locator("#playback-speed").focus();
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("0.5");
+
+  // Open locale menu ignores the shortcut.
+  await page.locator("header #locale").click();
+  await expect(page.locator("#locale-menu")).toBeVisible();
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("0.5");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#locale-menu")).toBeHidden();
+
+  // The shortcut speed is remembered for the next visit.
+  await blur();
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("1");
+  await page.keyboard.press(">");
+  await expect(speed).toHaveValue("1.5");
+  await page.reload();
+  await expect(page.locator("#scene-caption")).toHaveText("Always keep a backup carrot.");
+  await expect(page.locator("#playback-speed")).toHaveValue("1.5");
+});
+
 test("default home / supports loop toggle, end-of-scene stop, L shortcut, and persistence", async ({
   page,
 }) => {

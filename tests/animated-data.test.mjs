@@ -28,6 +28,7 @@ import {
   readStoredLoop,
   readStoredPlaybackRate,
   resolveStudioApiBase,
+  stepPlaybackRate,
   selectActiveScene,
   splitFortuneAttribution,
   utf8ByteLength,
@@ -369,6 +370,15 @@ test("playback speed scales elapsed time, wraps at the scene duration, and rejec
   assert.equal(clampPlaybackRate(0), 1);
   assert.equal(clampPlaybackRate(3), 1);
   assert.equal(clampPlaybackRate("fast"), 1);
+
+  assert.equal(stepPlaybackRate(1, 1), 1.5);
+  assert.equal(stepPlaybackRate(1.5, 1), 2);
+  assert.equal(stepPlaybackRate(2, 1), 2);
+  assert.equal(stepPlaybackRate(1, -1), 0.5);
+  assert.equal(stepPlaybackRate(0.5, -1), 0.5);
+  assert.equal(stepPlaybackRate("2", -1), 1.5);
+  assert.equal(stepPlaybackRate("fast", 1), 1.5);
+  assert.equal(stepPlaybackRate(1, 0), 1);
 
   assert.equal(advancePlayback(1000, 500, 1), 1500);
   assert.equal(advancePlayback(1000, 500, 2), 2000);

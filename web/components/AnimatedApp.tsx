@@ -46,6 +46,7 @@ import {
   readStoredLoop,
   readStoredPlaybackRate,
   selectActiveScene,
+  stepPlaybackRate,
   utcToday,
   writeStoredLoop,
   writeStoredPlaybackRate,
@@ -909,6 +910,18 @@ export default function AnimatedApp() {
     writeStoredPlaybackRate(window.localStorage, rate);
   }, []);
 
+  const handleStepPlaybackRate = useCallback(
+    (direction: number) => {
+      if (reducedMotion || !activeManifest) return;
+      const rate = stepPlaybackRate(playbackRate, direction);
+      if (rate === playbackRate) return;
+      setPlaybackRate(rate);
+      playerRef.current?.setPlaybackRate(rate);
+      writeStoredPlaybackRate(window.localStorage, rate);
+    },
+    [activeManifest, playbackRate, reducedMotion],
+  );
+
   const handleToggleLoop = useCallback(() => {
     if (reducedMotion || !activeManifest) return;
     const next = !loop;
@@ -949,6 +962,12 @@ export default function AnimatedApp() {
         if (!activeManifest || reducedMotion) return;
         event.preventDefault();
         handleToggleLoop();
+        return;
+      }
+      if (event.key === "<" || event.key === ">") {
+        if (!activeManifest || reducedMotion) return;
+        event.preventDefault();
+        handleStepPlaybackRate(event.key === ">" ? 1 : -1);
         return;
       }
       if (event.key >= "1" && event.key <= "4") {
@@ -1012,6 +1031,7 @@ export default function AnimatedApp() {
     handleCopyLink,
     handleReplay,
     handleSurprise,
+    handleStepPlaybackRate,
     handleToggleFullscreen,
     handleToggleLoop,
     handleTogglePlay,
@@ -1636,6 +1656,9 @@ export default function AnimatedApp() {
               <kbd data-slot="kbd">R</kbd> {copy.replay}
               {" · "}
               <kbd data-slot="kbd">L</kbd> {copy.loop}
+              {" · "}
+              <kbd data-slot="kbd">&lt;</kbd>
+              <kbd data-slot="kbd">&gt;</kbd> {copy.speed}
               {" · "}
               <kbd data-slot="kbd">C</kbd> {copy.copyLink}
               {" · "}
