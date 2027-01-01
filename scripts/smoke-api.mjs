@@ -6,7 +6,6 @@ const base = (process.env.API_URL || "http://127.0.0.1:8080").replace(
   "",
 );
 const origin = process.env.CORS_ORIGIN;
-const corpusLocked = process.env.CORPUS_LOCKED !== "false";
 const siteUrl = (
   process.env.SITE_URL ||
   (base === "https://api.webfortune.app" &&
@@ -141,125 +140,6 @@ assert.equal((await health.json()).status, "ok");
 const healthType = health.headers.get("content-type");
 const healthLength = health.headers.get("content-length");
 const healthCache = health.headers.get("cache-control");
-
-async function assertFailClosed(path) {
-  const response = await fetch(`${base}${path}`, {
-    method: "GET",
-    redirect: "manual",
-    headers: origin ? { Origin: origin } : {},
-    signal: AbortSignal.timeout(20000),
-  });
-  assert.ok(
-    [302, 401, 403, 503].includes(response.status),
-    `GET ${path} must fail closed unauthenticated, got ${response.status}`,
-  );
-}
-
-async function assertScenesIndex() {
-  const scenesIndex = await request("/scenes/index.json");
-  assert.match(
-    scenesIndex.headers.get("content-type") || "",
-    /application\/json/,
-    "/scenes/index.json content-type",
-  );
-  assert.equal(
-    scenesIndex.headers.get("cache-control"),
-    "public, max-age=300",
-    "/scenes/index.json cache-control",
-  );
-  const scenesPayload = await scenesIndex.json();
-  assert.equal(scenesPayload.version, 1, "/scenes/index.json version");
-  assert.ok(Array.isArray(scenesPayload.scenes), "/scenes/index.json scenes array");
-}
-
-async function assertSceneAndStudioOptions() {
-  const publicOptions = await request("/scenes/index.json", 204, "OPTIONS");
-  assert.equal(
-    publicOptions.headers.get("allow"),
-    "GET, HEAD, OPTIONS",
-    "OPTIONS /scenes/index.json allow",
-  );
-  assert.equal(
-    (await publicOptions.arrayBuffer()).byteLength,
-    0,
-    "OPTIONS /scenes/index.json has a body",
-  );
-  if (origin) {
-    assert.equal(
-      publicOptions.headers.get("access-control-allow-methods"),
-      "GET,OPTIONS",
-      "OPTIONS /scenes/index.json access-control-allow-methods",
-    );
-  }
-
-  const studioOptions = await fetch(`${base}/studio/drafts`, {
-    method: "OPTIONS",
-    headers: origin ? { Origin: origin } : {},
-    signal: AbortSignal.timeout(20000),
-  });
-  assert.equal(studioOptions.status, 204, "OPTIONS /studio/drafts");
-  assert.equal(
-    studioOptions.headers.get("allow"),
-    "GET, POST, OPTIONS",
-    "OPTIONS /studio/drafts allow",
-  );
-  assert.equal(
-    studioOptions.headers.get("x-robots-tag"),
-    "noindex, nofollow",
-    "OPTIONS /studio/drafts x-robots-tag",
-  );
-  assertApiSecurityHeaders(studioOptions, "OPTIONS /studio/drafts");
-  assert.equal(
-    (await studioOptions.arrayBuffer()).byteLength,
-    0,
-    "OPTIONS /studio/drafts has a body",
-  );
-  if (origin === "https://webfortune.app") {
-    assert.equal(
-      studioOptions.headers.get("access-control-allow-origin"),
-      origin,
-      "OPTIONS /studio/drafts access-control-allow-origin",
-    );
-    assert.equal(
-      studioOptions.headers.get("access-control-allow-credentials"),
-      "true",
-      "OPTIONS /studio/drafts access-control-allow-credentials",
-    );
-    assert.equal(
-      studioOptions.headers.get("access-control-allow-methods"),
-      "GET, POST, OPTIONS",
-      "OPTIONS /studio/drafts access-control-allow-methods",
-    );
-  }
-}
-
-if (corpusLocked) {
-  const headHealth = await request("/health", 200, "HEAD");
-  assert.equal(headHealth.headers.get("content-type"), healthType);
-  assert.match(headHealth.headers.get("content-type") || "", /application\/json/);
-  if (healthCache !== null) {
-    assert.equal(headHealth.headers.get("cache-control"), healthCache);
-  }
-  assertContentLengthIfPresent(headHealth, healthLength, "HEAD /health");
-
-  await assertScenesIndex();
-  await assertSceneAndStudioOptions();
-
-  for (const lockedPath of [
-    "/",
-    "/locales",
-    "/categories",
-    "/cows",
-    "/studio/drafts",
-  ]) {
-    await assertFailClosed(lockedPath);
-  }
-
-  // Preview cards stay public under the corpus lock: social crawlers fetch
-  // them without cookies, and the permalink already shows the same fortune.
-  await png("/og.png");
-  await png("/og.png?locale=pt&cow=default");
-} else {
 
 const locales = await (await request("/locales")).json();
 assert.deepEqual(
@@ -564,13 +444,6 @@ assert.equal(rangedBytes.length, brandedLength);
 if (brandedCache !== null) {
   assert.equal(ranged.headers.get("x-og-cache"), "hit", "Range /og.png cache");
 }
-await assertScenesIndex();
-await assertSceneAndStudioOptions();
-
-// Unauthenticated studio requests fail closed before RATE_LIMITER runs (503
-// in local dev without Access vars, 401 on the Worker, or 302 at the edge).
-await assertFailClosed("/studio/drafts");
-}
 
 if (siteUrl) {
   await assertLiveSecurityTxt(siteUrl);
@@ -586,8 +459,4 @@ assert.ok(
   requests <= SMOKE_REQUEST_BUDGET,
   `smoke sent ${requests} requests; budget is ${SMOKE_REQUEST_BUDGET} so health probes fit in the 50/10s limit`,
 );
-console.log(
-  corpusLocked
-    ? `API smoke checks passed (corpus locked): ${base}`
-    : `API smoke checks passed: ${base}`,
-);
+console.log(`API smoke checks passed: ${base}`);

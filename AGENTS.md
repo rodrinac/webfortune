@@ -49,11 +49,11 @@ The automated version bump script (`scripts/version-bump.mjs`) inspects commits 
   - Lint: `cd worker && cargo clippy --locked --all-targets -- -D warnings`
   - Format: `cd worker && cargo fmt --check`
   - Deploy: `npm run worker:deploy`
-- **Frontend**: Vite (`web/`) with Vanilla JS & CSS.
+- **Frontend**: Next.js (`web/`) with TypeScript, React, & CSS.
   - Test: `npm test`
   - E2E Test: `npm run test:e2e`
   - Build: `VITE_API_URL=https://api.webfortune.app npm run build`
 - **Local stack**: Nix flake provides Rust/wasm tooling and fortune/cow data.
   - Enter: `nix develop` (or `direnv allow`)
-  - Worker + UI: `npm run worker:dev` then `npm run dev` (Vite proxies `/api` to `:8787`)
+  - Worker + UI: `npm run worker:dev` then `npm run dev`
   - Git hooks: `npm install` sets `core.hooksPath` to `.githooks/` (pre-push runs affected `npm test` + `react-doctor` / `cargo fmt`+`clippy`)

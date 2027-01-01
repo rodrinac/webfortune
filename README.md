@@ -12,7 +12,7 @@ Production: [webfortune.app](https://webfortune.app/)
 | Español | Português |
 | ![Spanish fortune](docs/screenshots/webfortune-es.png) | ![Portuguese fortune](docs/screenshots/webfortune-pt.png) |
 
-The public home page at [webfortune.app](https://webfortune.app/) (also reachable at `/animated/`) showcases one curated daily animated fortune per language (`en`, `de`, `es`, `pt`) with playback controls that remember the chosen speed and loop mode, fullscreen viewing, still/clip downloads, sharing, and reduced-motion accessibility. The full-corpus cowsay/cowthink terminal browser lives in the private `/studio/` panel alongside beat-sheet generation and daily scene publishing. Fortune text is always rendered as text, never HTML.
+The browser renders fortunes in a responsive cowsay-style ASCII bubble, with cow, category, and length choices, Fortune of the day and Thought bubble switches, copy and native share buttons, keyboard shortcuts, and accessible loading/error states. Fortune text is always rendered as text, never HTML.
 
 ## Local development
 
@@ -23,11 +23,11 @@ nix develop
 npm ci
 npm run generate:assets
 npm run worker:dev
-# In another terminal; Vite proxies /api to wrangler on :8787.
+# In another terminal; Next.js dev server runs at http://127.0.0.1:3000.
 npm run dev
 ```
 
-Open the Vite URL. The UI defaults to `/api`, which Vite forwards to the local Worker. Production builds require `VITE_API_URL=https://api.webfortune.app`.
+Open the local URL shown by Next.js. Production builds require `VITE_API_URL=https://api.webfortune.app`.
 
 ## API
 
